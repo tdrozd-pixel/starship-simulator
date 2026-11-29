@@ -53,7 +53,7 @@ export function buildScene() {
   scene.fog = new THREE.Fog(0x87b6e8, 800, 3500);
   scene.add(new THREE.HemisphereLight(0xffffff, 0x556b2f, 1.0));
   const sun = new THREE.DirectionalLight(0xffffff, 1.5);
-  sun.position.set(100, 200, 50);
+  sun.position.set(...VISUAL.sunDirection);
   scene.add(sun);
 
   const ground = new THREE.Mesh(
@@ -65,6 +65,7 @@ export function buildScene() {
   const grid = new THREE.GridHelper(1000, 100, 0x555555, 0x777777);
   grid.position.y = 0.05;
   scene.add(grid);
+  scene.userData.placeholders = { ground, grid }; // groundImagery.js restyles these when imagery exists
 
   const ring = new THREE.Mesh(
     new THREE.RingGeometry(VISUAL.padRadius - 0.5, VISUAL.padRadius, 64),

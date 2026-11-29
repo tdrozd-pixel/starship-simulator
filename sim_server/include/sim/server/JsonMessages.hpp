@@ -23,7 +23,7 @@ struct TowerInfo {
     double railHeight = 75.0;              // [m] arm top surface above the origin plane
     double armOpenAngle = 0.349066;        // [rad] open arm direction, outward from approachDir (positive outward)
     double armClosedAngle = 0.253073;      // [rad] closed arm direction, inward from approachDir (positive inward)
-    double pinHeight = 30.0;               // [m] Ship catch pin above the base
+    double pinHeight = 31.0;               // [m] Ship catch pin above the base
     double pinOffset = 5.0;                // [m] Ship catch pin lateral offset from the axis
 };
 

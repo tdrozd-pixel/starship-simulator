@@ -3,3 +3,6 @@ https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js
 https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.core.js
 https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/controls/OrbitControls.js
 https://cdn.jsdelivr.net/npm/three@0.180.0/LICENSE
+https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/GLTFLoader.js
+https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/utils/BufferGeometryUtils.js
+https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/utils/SkeletonUtils.js

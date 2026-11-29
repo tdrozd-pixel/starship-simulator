@@ -3,7 +3,12 @@ import { VISUAL } from './visualParams.js';
 import { createInterpolator } from './interpolator.js';
 import { createTruthClient } from './truthClient.js';
 import { buildScene } from './sceneBuilder.js';
+import { applyEnvironment } from './environment.js';
+import { addGroundImagery } from './groundImagery.js';
 import { createVehicleView } from './vehicleView.js';
+import { SHIP_MODEL_URL, BOOSTER_MODEL_URL, BOOSTER_PREVIEW_ENU, modelOptions } from './modelRig.js';
+import { loadModel } from './modelLoader.js';
+import { enuToThree } from './frames.js';
 import { createTowerView } from './towerView.js';
 import { createCameraRig } from './cameraRig.js';
 import { createHud } from './hud.js';
@@ -14,6 +19,7 @@ import { createRecorder, createFramePacer, pickMimeType, makeFilename } from './
 const canvas = document.getElementById('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 const scene = buildScene();
+applyEnvironment(renderer, scene);
 const vehicle = createVehicleView();
 scene.add(vehicle.root);
 const towerView = createTowerView();
@@ -152,8 +158,43 @@ function updateDebug(nowMs) {
     st.extrapolatedFrames + ', held ' + st.heldFrames + ')';
 }
 
-// Test hook (web/tests/run_web_tests.py): rendered frame count.
-window.__viewStats = { renders: 0 };
+// Test hook (web/tests/run_web_tests.py): rendered frame count and which vehicle visual is shown.
+window.__viewStats = { renders: 0, shipModel: 'procedural', boosterPreview: false };
+
+// ---- Ground imagery ------------------------------------------------------------
+addGroundImagery(scene, renderer, scene.userData.placeholders)
+  .then((manifest) => {
+    if (!manifest) return;
+    window.__viewStats.groundImagery = true;
+    const credit = document.createElement('span');
+    credit.textContent = ' | ' + manifest.credit;
+    document.getElementById('credit').appendChild(credit);
+  })
+  .catch((e) => console.warn('Ground imagery not loaded:', e.message || e));
+
+// ---- Vehicle models ------------------------------------------------------------
+// Loaded in the background; the procedural Ship stays if anything fails.
+const models = modelOptions(location.search);
+if (models.ship) {
+  loadModel(SHIP_MODEL_URL)
+    .then((model) => { vehicle.useModel(model); window.__viewStats.shipModel = 'glb'; })
+    .catch((e) => console.warn('Ship model not loaded, showing the procedural Ship:', e.message || e));
+}
+if (models.boosterPad) {
+  loadModel(BOOSTER_MODEL_URL)
+    .then((model) => {
+      const p = [0, 0, 0];
+      enuToThree(BOOSTER_PREVIEW_ENU[0], BOOSTER_PREVIEW_ENU[1], BOOSTER_PREVIEW_ENU[2], p);
+      model.position.set(p[0], p[1], p[2]);
+      scene.add(model);
+      const note = document.createElement('div');
+      note.id = 'booster-note';
+      note.textContent = 'Super Heavy: static preview, not simulated';
+      document.getElementById('hud').appendChild(note);
+      window.__viewStats.boosterPreview = true;
+    })
+    .catch((e) => console.warn('Booster model not loaded:', e.message || e));
+}
 
 // ---- Render loop ---------------------------------------------------------------
 

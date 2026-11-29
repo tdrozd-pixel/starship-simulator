@@ -1,0 +1,7 @@
+ship.glb and booster.glb in this folder are adapted from third-party work. The repository's LICENSE does not cover them.
+
+"SpaceX Starship Block 3" (https://skfb.ly/pL7XY) by Clarence365 is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
+
+Changes made: converted to glTF; rescaled and reoriented to the simulator's body frame; Ship engines moved to the simulator's gimbal points; booster engine plumbing and engine meshes decimated; procedural materials and textures replaced with plain materials; logo, serial number and other decals removed.
+
+This project is not affiliated with or endorsed by SpaceX or the model's author.

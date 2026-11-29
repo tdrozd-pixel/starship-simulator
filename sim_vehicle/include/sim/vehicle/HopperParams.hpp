@@ -104,7 +104,7 @@ struct HopperParams {
     // Catch pins (placeholder for the tower catch hardware). The real Ship has no catch pins
     // (the Booster catches on grid fin pins); two pins on the Ship are a HYPOTHETICAL ESTIMATE
     // so the tower arms have something to engage. Pin 0 sits on body +y, pin 1 on body -y.
-    double catchPinHeight = 30.0;   // [m] above the base, estimate (hypothetical, near the CG-to-nose region)
+    double catchPinHeight = 31.0;   // [m] above the base, estimate: matches the flush fittings on the 3D Ship model
     // Stub length: the pins stand 2.5 m clear of the 4.5 m skin so the closed arms (inner edge at the arm tips
     // about 5.7 m from the axis, see TowerParams) clear the hull by more than 1 m while the Ship descends
     // between them. A smaller offset made the closed arm tips intersect the hull (about 1.5 m at 5.0 m).

@@ -281,7 +281,7 @@ uint64_t fnv1a(uint64_t hash, const uint8_t* data, std::size_t length) {
 // Re-recorded (hash was 0x3E50B2D4D7711264, count unchanged at 179) when the GNSS fusion became delayed-measurement: the on-pad navigation values and innovations changed.
 // The cut-off is ground receive time, so a change to the placeholder link latency also moves it. Update the constants only when the dictionary, those models or the link change on purpose.
 TEST_CASE(telemetry_stream_matches_golden) {
-    constexpr uint64_t kGoldenHash = 0x48A28B892886F245ULL;
+    constexpr uint64_t kGoldenHash = 0xE37AB445DBD3BCB5ULL;  // catch_config carries the 31 m pin height
     constexpr std::size_t kGoldenCount = 179;
     HopScenarioOptions options;
     const Run run = runHop(options, true);

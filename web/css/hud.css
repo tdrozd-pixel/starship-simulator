@@ -57,3 +57,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
   #telemetry { top: auto; bottom: 90px; right: 8px; min-width: 0; font-size: 11px; }
   #met { font-size: 16px; }
 }
+
+/* Model credit (CC BY 4.0) and the booster preview label. */
+#credit { position: absolute; left: 12px; bottom: 88px; font-size: 11px; opacity: 0.75; pointer-events: auto; color: #fff; }
+#credit a { color: #fff; }
+#booster-note { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 4px 12px; border-radius: 4px; background: rgba(0, 0, 0, 0.6); color: #fff; }

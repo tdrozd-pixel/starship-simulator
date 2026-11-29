@@ -1,3 +1,4 @@
+import './unit_model.js';
 // Unit tests for the pure modules. Results go to window.__results and the page.
 import { enuToThree, enuHeadingToThreeYaw, threeToEnu, bodyQuatToThree, bodyDirToThreeLocal, exhaustDirBody } from '../js/frames.js';
 import { decodeBinary, parseControl, makeRestartMessage, SNAPSHOT_SIZE } from '../js/protocol.js';

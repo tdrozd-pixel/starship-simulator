@@ -1,9 +1,10 @@
-// Placeholder vehicle visual: a Ship-sized cylinder, not the physics shape.
+// Vehicle visual, not the physics shape: a Ship-sized cylinder (fallback) until useModel() swaps in the GLB.
 // Draws six engines (3 SL, 3 RVac, engineLayout.js) from the ACTUAL per-engine actuator positions
 // in the snapshot (throttle, gimbal, running), never commanded ones.
 import * as THREE from 'three';
 import { VISUAL } from './visualParams.js';
 import { ENGINE_COUNT, isSeaLevel, enginePositionBody } from './engineLayout.js';
+import { engineNodeName, plumeNodeName, missingShipNodes } from './modelRig.js';
 import { enuToThree, bodyQuatToThree, bodyDirToThreeLocal, exhaustDirBody } from './frames.js';
 
 export function createVehicleView() {
@@ -61,9 +62,10 @@ export function createVehicleView() {
     const mount = new THREE.Mesh(sl ? slMountGeo : rvacMountGeo, mountMat);
     mount.position.set(loc[0], loc[1], loc[2]);
     root.add(mount);
+    const nozzle = new THREE.Mesh(sl ? slNozzleGeo : rvacNozzleGeo, sl ? nozzleMat : rvacNozzleMat);
     const pivot = new THREE.Group();
     pivot.position.set(loc[0], loc[1], loc[2]);
-    pivot.add(new THREE.Mesh(sl ? slNozzleGeo : rvacNozzleGeo, sl ? nozzleMat : rvacNozzleMat));
+    pivot.add(nozzle);
     const plume = new THREE.Group();
     const outerMat = plumeMat(0xffb060);
     const innerMat = plumeMat(0xfff0c0);
@@ -71,19 +73,20 @@ export function createVehicleView() {
     plume.visible = false;
     pivot.add(plume);
     root.add(pivot);
-    engines.push({ pivot, plume, outerMat, innerMat, radius: sl ? VISUAL.plumeRadiusSl : VISUAL.plumeRadiusRvac });
+    engines.push({ pivot, plume, nozzle, mount, outerMat, innerMat, radius: sl ? VISUAL.plumeRadiusSl : VISUAL.plumeRadiusRvac });
   }
 
   // Catch pins: cylinders along body +/- y (pin 0 at +y, pin 1 at -y) at pinHeight above the base,
   // pinOffset from the axis. Built once from hello.tower (setTower); static, no per-frame work.
   const pinMat = new THREE.MeshLambertMaterial({ color: 0xd8a020 });
-  let pinGroup = null, pinGeo = null;
+  let pinGroup = null, pinGeo = null, modelShown = false;
   function setTower(tower) {
     if (pinGroup) { root.remove(pinGroup); pinGeo.dispose(); pinGroup = null; }
     if (!tower) return;
     const len = Math.max(0.6, tower.pinOffset - R); // outboard of the hull, [m]
     pinGeo = new THREE.CylinderGeometry(VISUAL.pinRadius, VISUAL.pinRadius, len, 12);
     pinGroup = new THREE.Group();
+    pinGroup.visible = !modelShown;
     const c = [0, 0, 0];
     for (const side of [1, -1]) {
       const m = new THREE.Mesh(pinGeo, pinMat);
@@ -94,6 +97,33 @@ export function createVehicleView() {
       pinGroup.add(m);
     }
     root.add(pinGroup);
+  }
+
+  // Replaces the procedural hull and nozzles with the GLB Ship (nodes per modelRig.js). Each engine's mesh
+  // moves into its gimbal pivot, which goes to the model's pivot, and the plume drops to the nozzle exit.
+  // Gimbal angles still come from the stream in apply(). The model has its own flush catch fittings, so the
+  // drawn pin cylinders (the sim's catch points, hypothetical) are hidden.
+  function useModel(model) {
+    const missing = missingShipNodes((name) => !!model.getObjectByName(name));
+    if (missing.length) throw new Error('ship model is missing nodes: ' + missing.join(', '));
+    const parts = [];
+    for (let i = 0; i < ENGINE_COUNT; i++) {
+      parts.push({ node: model.getObjectByName(engineNodeName(i)), exit: model.getObjectByName(plumeNodeName(i)) });
+    }
+    for (let i = 0; i < ENGINE_COUNT; i++) {
+      const e = engines[i];
+      const { node, exit } = parts[i];
+      e.pivot.position.copy(node.position);
+      e.plume.position.set(0, exit.position.y, 0);
+      node.position.set(0, 0, 0);
+      e.pivot.remove(e.nozzle);
+      e.pivot.add(node);
+      root.remove(e.mount);
+    }
+    root.remove(body, stripe);
+    modelShown = true;
+    if (pinGroup) pinGroup.visible = false;
+    root.add(model);
   }
 
   const p3 = [0, 0, 0], q4 = [0, 0, 0, 0], eb = [0, 0, 0], dl = [0, 0, 0];
@@ -129,5 +159,5 @@ export function createVehicleView() {
   }
 
   function hide() { root.visible = false; }
-  return { root, apply, hide, setTower };
+  return { root, apply, hide, setTower, useModel };
 }

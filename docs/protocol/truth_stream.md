@@ -117,7 +117,7 @@ The Ship pins (`pinHeight` above the base along body +z, `pinOffset` lateral fro
     "railHeight": 75,
     "armOpenAngle": 0.349066,
     "armClosedAngle": 0.083427,
-    "pinHeight": 30,
+    "pinHeight": 31,
     "pinOffset": 7
   }
 }

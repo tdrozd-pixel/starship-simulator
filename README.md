@@ -68,3 +68,13 @@ python -I tools/telemetry/generate.py --check  # generated telemetry files are c
 Vehicle data comes from public sources; anything else is labeled as an estimate. SpaceX internal data is not public and nothing here implies otherwise. This project is not affiliated with SpaceX.
 
 Licensed under the GNU GPL v3; see [LICENSE](LICENSE). three.js (MIT) is vendored in `web/vendor/three/`.
+
+## Ground imagery
+
+The outside view drapes aerial imagery around the landing target when it is present: `python -I tools/earth/fetch_ground.py` downloads it into `web/data/ground/` (not in git). Source: USDA and USGS, The National Map NAIP imagery service. The USGS describes NAIP downloads from The National Map as public domain; check the terms before publishing. The imagery is older than the current pads.
+
+## 3D model credit
+
+"SpaceX Starship Block 3" (https://skfb.ly/pL7XY) by Clarence365 is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
+
+Changes made: converted to glTF; rescaled and reoriented to the simulator's body frame; Ship engines moved to the simulator's gimbal points; booster engine plumbing and engine meshes decimated; procedural materials and textures replaced with plain materials; logo, serial number and other decals removed. The adapted files are in `web/assets/models/` and are not covered by this repository's license. They are rebuilt from the original `.blend` (not in git) with `tools/models/export_starship.py`.

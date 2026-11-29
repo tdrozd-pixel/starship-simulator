@@ -23,3 +23,9 @@ Thumbs.db
 # Claude Code personal settings
 .claude/settings.local.json
 __pycache__/
+
+# Downloaded imagery (tools/earth/fetch_ground.py)
+web/data/
+
+# Third-party Blender source of the vehicle models (large; see README, "3D model credit")
+3d_model/

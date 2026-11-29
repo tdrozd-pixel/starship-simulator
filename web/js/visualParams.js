@@ -16,10 +16,16 @@ export const VISUAL = Object.freeze({
   poleHeight: 100.0, // [m] placeholder
   tickSpacing: 10.0, // [m] placeholder
   pinRadius: 0.25, // [m] visual, per the catch plan
+  sunDirection: Object.freeze([100, 200, 50]), // three frame, direct light and the environment's sun disc
   fovDeg: 45, // style
   defaultCamPos: Object.freeze([80, -110, 35]), // sim ENU [m] (east, north, up), style
   near: 0.5, // [m]
-  far: 5000, // [m]
+  far: 30000, // [m]
+  // With ground imagery (groundImagery.js)
+  seaColor: 0x5f8a8c, // flat plane beyond the imagery
+  seaScale: 15, // times the 4 km placeholder ground
+  imageryFogNear: 3000, // [m]
+  imageryFogFar: 26000, // [m]
   pixelRatioCap: 2,
   // Built-in recorder (see recorder.js)
   recordBitsPerPixel: 0.1, // [bit/px/frame] style: ~12 Mbit/s at 1080p60
