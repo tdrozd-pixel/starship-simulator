@@ -34,6 +34,7 @@ build/sim_cli/sim_cli --time-scale 0.25 --seed 42
 build/sim_server/sim_server --host 127.0.0.1   # outside view http://127.0.0.1:8080/, GNC console /gnc/
 build/sim_server/sim_server                    # LAN: binds 0.0.0.0:8080, prints a URL per address
 build/sim_server/sim_server --landing pad      # pad landing instead of the tower catch
+build/sim_server/sim_server --epoch 2026-11-26T12:30:00Z   # UTC instant of sim time zero (default shown, about civil dawn at Starbase; metadata only)
 ```
 
 `sim_server` holds the vehicle on the pad until a browser connects (`--autostart` skips that). On first LAN run Windows asks about the firewall: allow Private networks only. `-DSIM_BUILD_SERVER=OFF` skips the server. `-DSIM_ENABLE_TRACY=ON` enables Tracy profiling (GUI v0.11.1).

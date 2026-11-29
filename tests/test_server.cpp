@@ -6,12 +6,15 @@
 #include <bit>
 #include <bitset>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <vector>
 #include <string>
 #include <thread>
 
+#include "sim/server/Epoch.hpp"
 #include "sim/server/JsonMessages.hpp"
 #include "sim/server/SimRunner.hpp"
 #include "sim/server/SnapshotRing.hpp"
@@ -270,6 +273,50 @@ TEST_CASE(ring_spsc_threads) {
     producer.join();
     CHECK(ok);
     CHECK(expected == kCount);
+}
+
+TEST_CASE(epoch_parse_and_julian_date) {
+    const auto jd = [](const char* s) {
+        const auto e = parseEpoch(s);
+        CHECK(e.has_value());
+        return e ? e->jd : 0.0;
+    };
+    CHECK(jd("2000-01-01T12:00:00Z") == 2451545.0);
+    CHECK(jd("1972-01-01T00:00:00Z") == 2441317.5);  // 1970-01-01 (2440587.5) is outside the accepted year range
+    CHECK(jd("1972-01-01T00:00:00Z") - 2440587.5 == 365.0 + 365.0 + 0.0);
+    CHECK(jd("2024-02-29T00:00:00Z") == 2460369.5);  // leap day
+    CHECK(std::abs(jd("2026-11-26T12:30:00Z") - 2461371.020833333) < 1.0e-8);
+    CHECK(std::abs(jd("2000-01-01T12:00:00.5Z") - 2451545.0 - 0.5 / 86400.0) < 1.0e-9);
+    CHECK(parseEpoch("2026-11-26T12:30:00Z")->utc == "2026-11-26T12:30:00Z");
+    CHECK(parseEpoch(kDefaultEpochUtc).has_value());
+    CHECK(std::string(kDefaultEpochUtc) == "2026-11-26T12:30:00Z");
+
+    for (const char* bad : {"2026-13-01T00:00:00Z", "2026-00-10T00:00:00Z", "2026-02-30T00:00:00Z", "2025-02-29T00:00:00Z",
+                            "2026-04-31T00:00:00Z", "2026-11-26T24:00:00Z", "2026-11-26T12:60:00Z", "2026-11-26T12:30:60Z",
+                            "2026-11-26T12:30:00", "2026-11-26t12:30:00Z", "2026-11-26T12:30:00z", "2026-11-26T12:30:00Zx",
+                            "2026-11-26T12:30:00Z ", " 2026-11-26T12:30:00Z", "1900-01-01T00:00:00Z", "2101-01-01T00:00:00Z",
+                            "1971-12-31T23:59:59Z", "2026-11-26T12:30:00+00:00", "2026-11-26 12:30:00Z", "2026-11-26T12:30:00.Z",
+                            "2026-11-26T12:30:00.1234567890Z", "2026-1-26T12:30:00Z", "", "garbage"}) {
+        CHECK(!parseEpoch(bad).has_value());
+    }
+    bool threw = false;
+    try {
+        parseEpochOrThrow("nope");
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
+TEST_CASE(hello_contains_epoch) {
+    HelloInfo info;
+    const std::string hello = makeHello(info);
+    CHECK(hello.find("\"epochUtc\":\"2026-11-26T12:30:00Z\"") != std::string::npos);
+    CHECK(hello.find("\"epochJd\":2461371.020833333") != std::string::npos);
+    info.epoch = parseEpochOrThrow("2000-01-01T12:00:00Z");
+    const std::string h2 = makeHello(info);
+    CHECK(h2.find("\"epochUtc\":\"2000-01-01T12:00:00Z\"") != std::string::npos);
+    CHECK(h2.find("\"epochJd\":2451545.000000000") != std::string::npos);
 }
 
 TEST_CASE(json_messages) {

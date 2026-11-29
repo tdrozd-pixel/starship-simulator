@@ -110,7 +110,13 @@ std::string makeHello(const HelloInfo& info) {
     out += number(info.vehicleLength);
     out += ",\"radius\":";
     out += number(info.vehicleRadius);
-    out += "},\"tower\":{";
+    out += "},\"epochUtc\":\"";
+    out += escapeJson(info.epoch.utc);
+    out += "\",\"epochJd\":";
+    char jd[48];
+    const int jn = std::snprintf(jd, sizeof jd, "%.9f", info.epoch.jd);
+    out += jn > 0 ? std::string(jd, static_cast<std::size_t>(jn)) : std::string("0");
+    out += ",\"tower\":{";
     const TowerInfo& t = info.tower;
     out += "\"position\":[" + number(t.position[0]) + "," + number(t.position[1]) + "]";
     out += ",\"approachDir\":[" + number(t.approachDir[0]) + "," + number(t.approachDir[1]) + "]";

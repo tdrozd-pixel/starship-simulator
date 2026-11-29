@@ -134,6 +134,8 @@ def test_basic_and_restart(exe):
               "hello rates")
         check(hello["vehicle"]["name"].startswith("Starship") and hello["vehicle"]["length"] > 0,
               "hello vehicle")
+        check(hello.get("epochUtc") == "2026-11-26T12:30:00Z" and abs(hello.get("epochJd", 0) - 2461371.020833333) < 1e-6,
+              "hello epoch (default)")
         tower = hello.get("tower")
         check(isinstance(tower, dict), "hello has a tower object")
         for key in ("mastHalfWidth", "mastHeight", "hingeHalfSpacing", "hingeSetback", "armLength", "armHalfWidth",

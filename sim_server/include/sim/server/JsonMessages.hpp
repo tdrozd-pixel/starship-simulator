@@ -4,6 +4,8 @@
 #include <string>
 #include <string_view>
 
+#include "sim/server/Epoch.hpp"
+
 namespace sim::server {
 
 // Catch tower geometry for the hello message (tower frame conventions in docs/protocol/truth_stream.md).
@@ -32,6 +34,7 @@ struct HelloInfo {
     double vehicleLength = 20.0;  // [m]
     double vehicleRadius = 4.5;   // [m]
     TowerInfo tower;
+    Epoch epoch = *parseEpoch(kDefaultEpochUtc);  // UTC instant of sim time zero (metadata only)
 };
 
 std::string makeHello(const HelloInfo& info);

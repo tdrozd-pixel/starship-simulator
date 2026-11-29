@@ -4,6 +4,7 @@
 //   sim_server --host 127.0.0.1         local only
 //   sim_server --port 9000 --time-scale 0.25 --seed 42 --ideal-sensors
 //   sim_server --web-root path/to/web
+//   sim_server --epoch 2026-11-26T12:30:00Z   UTC instant of sim time zero (metadata only)
 //   sim_server --landing pad            land on the pad center instead of the tower catch (default catch)
 //
 // On first run Windows may ask to allow the firewall for Private networks so
@@ -21,6 +22,7 @@
 #include <string>
 #include <thread>
 
+#include "sim/server/Epoch.hpp"
 #include "sim/server/JsonMessages.hpp"
 #include "sim/server/NetUtil.hpp"
 #include "sim/server/SimRunner.hpp"
@@ -71,7 +73,8 @@ BOOL WINAPI onConsoleEvent(DWORD type) {
 void printUsage() {
     std::puts(
         "usage: sim_server [--port N] [--host ADDR] [--web-root DIR] [--seed N]\n"
-        "                  [--ideal-sensors] [--landing pad|catch] [--time-scale X] [--autostart]");
+        "                  [--ideal-sensors] [--landing pad|catch] [--time-scale X] [--autostart]\n"
+        "                  [--epoch YYYY-MM-DDThh:mm:ssZ]");
 }
 
 }  // namespace
@@ -81,6 +84,7 @@ int main(int argc, char** argv) {
     runnerConfig.autostart = false;  // wait for a viewer unless --autostart
     sim::server::TruthServerConfig serverConfig;
     serverConfig.webRoot = SIM_DEFAULT_WEB_ROOT;
+    sim::server::Epoch epoch = sim::server::parseEpochOrThrow(sim::server::kDefaultEpochUtc);
 
     try {
         for (int i = 1; i < argc; ++i) {
@@ -112,6 +116,8 @@ int main(int argc, char** argv) {
                 }
             } else if (arg == "--time-scale") {
                 runnerConfig.timeScale = std::stod(next());
+            } else if (arg == "--epoch") {
+                epoch = sim::server::parseEpochOrThrow(next());
             } else if (arg == "--autostart") {
                 runnerConfig.autostart = true;
             } else if (arg == "--help" || arg == "-h") {
@@ -154,6 +160,7 @@ int main(int argc, char** argv) {
 
         sim::server::HelloInfo hello;
         const sim::vehicle::HopperParams& vehicle = runnerConfig.hop.vehicle;
+        hello.epoch = epoch;
         hello.vehicleName = vehicle.name;
         hello.vehicleLength = vehicle.length;
         hello.vehicleRadius = vehicle.radius;

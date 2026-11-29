@@ -101,6 +101,8 @@ The Ship pins (`pinHeight` above the base along body +z, `pinOffset` lateral fro
   "baseRateHz": 1000,
   "snapshotRateHz": 100,
   "timeScale": 1.0,
+  "epochUtc": "2026-11-26T12:30:00Z",
+  "epochJd": 2461371.020833333,
   "vehicle": { "name": "Starship V3 Ship, hop configuration", "length": 52.0, "radius": 4.5 },
   "tower": {
     "position": [60, 0],
@@ -120,6 +122,8 @@ The Ship pins (`pinHeight` above the base along body +z, `pinOffset` lateral fro
   }
 }
 ```
+
+`epochUtc` and `epochJd` are the launch epoch: the UTC instant of sim time zero (snapshot `time` 0), as an ISO 8601 string `YYYY-MM-DDThh:mm:ss[.f]Z` and as a UTC Julian Date in days (at least 9 decimals). Set with `sim_server --epoch`; the default 2026-11-26T12:30:00Z is a placeholder for about the start of civil twilight at Starbase Pad 2 (TODO(phase 10, item 6): re-derive with the ephemeris module). Leap seconds are ignored (UTC is treated as uniform), and the epoch is metadata only until the Earth rotates in the sim (build order item 2): nothing in the flight or the snapshot changes with it. Added without a version bump because it only adds optional hello fields; clients ignore unknown hello fields.
 
 `tower` is required in version 3 (a server with no tower sends a degenerate object rather than omitting it). Keys, all in the world ENU frame:
 

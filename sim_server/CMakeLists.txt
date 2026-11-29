@@ -1,5 +1,6 @@
 add_library(sim_server_core STATIC
     src/WireFormat.cpp
+    src/Epoch.cpp
     src/JsonMessages.cpp
     src/SimRunner.cpp
     src/TruthServer.cpp
