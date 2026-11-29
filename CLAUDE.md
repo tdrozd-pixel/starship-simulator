@@ -2,7 +2,7 @@
 
 Engineering-grade simulation of SpaceX Starship (V3), flown by real flight software (in this repo) that only sees simulated sensors, run as a LAN **mission control simulation**: `sim_server` streams to browser clients where people take console positions. Realism over fun: no scores, no shortcuts, no truth on the consoles. Portfolio project, so code quality, tests and documented assumptions matter. Owner: Taras Drozd (knows Python and Java best; this is C++20).
 
-Current status: a Starship V3 **Ship in hop configuration** (three sea-level Raptor 3s, estimated mass properties) lifts off, climbs to 50 m, then descends on a fast braking profile (no hover) while diverting to Starbase Pad 2 using simulated GNSS (WGS-84) plus IMU, and lands on the pad center (placeholder for the catch point). Sensors: IMU, radar altimeter, GNSS, with wind. `sim_server` serves a three.js outside view over the truth stream (`/`) and the first console, GNC (`/gnc/`), fed only by CCSDS telemetry the flight computer downlinks through a placeholder comms model (`/ws/telemetry`). The ground segment is fully custom (no Yamcs, no Open MCT). No sessions, roles, commanding, archive or limit alarms yet.
+Current status: a Starship V3 **Ship in hop configuration** (three sea-level Raptor 3s, estimated mass properties) lifts off, climbs to 50 m, then descends on a fast braking profile (no hover) while diverting to Starbase Pad 2 using simulated GNSS (WGS-84) plus IMU, and lands on the pad center (placeholder for the catch point). Sensors: IMU, radar altimeter, GNSS, with wind. `sim_server` serves a three.js outside view over the truth stream (`/`) and the first console, GNC (`/gnc/`), fed only by CCSDS telemetry the flight computer downlinks through a placeholder comms model (`/ws/telemetry`). The ground segment is fully custom (no Yamcs, no Open MCT). A ground service in `sim_server` adds link health, limit alarms with acknowledgement, a per-run archive and history (`docs/protocol/ground_service.md`), and GNC is built on the shared console kit (`web/js/console/`). No sessions, roles or commanding yet.
 
 ## More context (read when relevant)
 
@@ -23,7 +23,8 @@ Use the `build-and-test` skill on this machine (Windows, MSVC, VS generator, CMa
 ```bash
 cmake -S . -B build && cmake --build build --config Release
 ctest --test-dir build -C Release          # or build/tests/Release/sim_tests.exe [filter]
-python -I web/tests/run_web_tests.py       # web unit tests (Playwright)
+python -I web/tests/run_web_tests.py       # web unit and browser tests (Playwright)
+node web/tests/run_unit_node.mjs           # pure web module tests, console kit included (no browser)
 python -I tools/e2e/server_smoke.py        # end-to-end server checks
 python -I tools/telemetry/test_generate.py # telemetry generator tests
 python -I tools/telemetry/generate.py --check   # generated telemetry files up to date
@@ -53,7 +54,7 @@ Base rate 1 kHz, sim time is `step * dt`, never a clock. Each step: (1) `prepare
 
 ## Telemetry dictionary
 
-Packet layouts live only in `telemetry/dictionary.json`. After editing it run `python -I tools/telemetry/generate.py` (writes `flight_sw/include/fsw/TelemetryPackets.hpp`, `web/js/gnc/gncPackets.generated.js`, `docs/telemetry/gnc_packets.md`); never hand-edit those. Generated files are committed so the C++ build needs no Python. Update the golden in `tests/test_telemetry.cpp` only when the wire bytes are meant to change.
+Packet layouts live only in `telemetry/dictionary.json`. Alarm limits live there too (`limits`; `source` is required). After editing it run `python -I tools/telemetry/generate.py` (writes `flight_sw/include/fsw/TelemetryPackets.hpp`, `sim_server/include/sim/server/ground/TelemetryTables.generated.hpp`, `web/js/console/telemetry.generated.js`, `docs/telemetry/gnc_packets.md`); never hand-edit those. Generated files are committed so the C++ build needs no Python. Update the golden in `tests/test_telemetry.cpp` only when the wire bytes are meant to change.
 
 ## Conventions
 

@@ -1,18 +1,23 @@
 // Unit tests for the GNC console pure modules, run from unit.js.
-import { decodeGroundFrame, decodeCuc } from '../js/gnc/ccsds.js';
+import { decodeGroundFrame, decodeCuc } from '../js/console/ccsds.js';
 import * as P from '../js/gnc/gncPackets.js';
 import { makeEnuFrame, geodeticToEnu, enuToGeodetic, geodeticToEcef, bearingDeg, horizontalDistance } from '../js/gnc/geodesy.js';
-import { createTelemetryStore } from '../js/gnc/telemetryStore.js';
-import { lateralSideText, updateAgeState, NAV_STALE_AMBER_S, NAV_STALE_RED_S, buildModel, formatLatitude, formatLongitude, createModeTimeline, attitudeAngles, attitudeErrorMagDeg, engineMargins, landingPrediction, differentialThrottle, rvacSummary, DIFF_THROTTLE_THRESHOLD_PP } from '../js/gnc/gncModel.js';
-import { createDecimator, createAligner } from '../js/gnc/decimate.js';
+import { createTelemetryStore } from '../js/console/telemetryStore.js';
+import { GROUPS, PARAM_APID, HISTORY_RANK } from '../js/gnc/gncGroups.js';
+import { LIM } from '../js/gnc/gncLimits.js';
+import { describeAlarm } from '../js/gnc/gncAlarms.js';
+import { lateralSideText, updateAgeState, gimbalLevel, fallbackStaleAfter, localLinkConfig, buildModel, formatLatitude, formatLongitude, createModeTimeline, attitudeAngles, attitudeErrorMagDeg, engineMargins, landingPrediction, differentialThrottle, rvacSummary, DIFF_THROTTLE_THRESHOLD_PP } from '../js/gnc/gncModel.js';
+import { createDecimator, createAligner } from '../js/console/decimate.js';
 import { createNavInterpolator } from '../js/gnc/navInterpolator.js';
 import { expandSeries } from '../js/gnc/chartDefs.js';
-import { PARAM_APID } from '../js/gnc/telemetryStore.js';
-import { parseParam, isValidParam, formatParam, paramUnit } from '../js/gnc/paramFormat.js';
+import { parseParam, isValidParam, formatParam, paramUnit } from '../js/gnc/gncDictionary.js';
 import * as R from '../js/gnc/regimes.js';
 import * as CV from '../js/gnc/corridorView.js';
 import { createWsClient } from '../js/wsClient.js';
 import * as K from './gncPack.js';
+
+// The kit store with the GNC history columns.
+const createStore = (capacity) => createTelemetryStore({ groups: GROUPS, capacity, decode: P.decodePayload });
 
 const D2R = Math.PI / 180;
 const f32 = Math.fround;
@@ -112,7 +117,7 @@ export function runGncTests({ ok, approx, approxArr, test }) {
   });
 
   test('telemetry store', () => {
-    const st = createTelemetryStore(10);
+    const st = createStore(10);
     const push = (apid, user, seq, time, runId = 1) => {
       const r = decodeGroundFrame(K.packFrame({ runId, apid, user, seq, time, groundTime: time + 0.2 }));
       return st.ingest(r, 5);
@@ -130,7 +135,7 @@ export function runGncTests({ ok, approx, approxArr, test }) {
     ok(st.counts[0x110].lost === 3 && st.counts[0x110].received === 16, 'gap counted: ' + st.counts[0x110].lost);
     approx(st.latency, 0.2, 'latency', 1e-4);
     // 14-bit wrap.
-    const w = createTelemetryStore(10);
+    const w = createStore(10);
     const pw = (seq) => w.ingest(decodeGroundFrame(K.packFrame({ apid: 0x100, user: K.packFsw(FSW), seq, time: 1 })), 0);
     pw(16382); pw(16383); pw(0); pw(2);
     ok(w.counts[0x100].received === 4 && w.counts[0x100].lost === 1, 'wrap gap: ' + JSON.stringify(w.counts[0x100]));
@@ -144,9 +149,9 @@ export function runGncTests({ ok, approx, approxArr, test }) {
   });
 
   test('gnc model', () => {
-    const st = createTelemetryStore();
+    const st = createStore();
     const add = (apid, user, seq, time) => st.ingest(decodeGroundFrame(K.packFrame({ apid, user, seq, time, groundTime: time + 0.1 })), 10);
-    const empty = buildModel(st, 10, { fps: NaN });
+    const empty = buildModel(st, 10, null);
     ok(empty.text.mode === '--' && empty.text.met === 'T+--:--.-' && empty.raw === null, 'empty model');
     add(0x100, K.packFsw(FSW), 0, 83.25);
     add(0x101, K.packConfig(CFG), 0, 83.25);
@@ -156,7 +161,7 @@ export function runGncTests({ ok, approx, approxArr, test }) {
     const fr = makeEnuFrame(CFG.lat, CFG.lon, CFG.h);
     const g = enuToGeodetic(fr, 30, 20, 50, [0, 0, 0]);
     add(0x140, K.packGnss({ fix: 2, used: 18, visible: 24, fixTime: 83.0, lat: g[0], lon: g[1], h: g[2], vel: [0, 0, 0], hSigma: 0.02, vSigma: 0.04 }), 0, 83.3);
-    const m = buildModel(st, 10.2, { fps: 100 });
+    const m = buildModel(st, 10.2, null);
     ok(m.text.mode === 'DESCENT' && m.text.met === 'T+01:23.3', 'mode and met ' + m.text.met);
     ok(m.text.gnssFix === 'RTK FIXED' && m.text.gnssSats === '18 / 24', 'gnss fix and sats');
     approx(m.raw.east, 30, 'raw east', 1e-3); approx(m.raw.north, 20, 'raw north', 1e-3);
@@ -168,7 +173,13 @@ export function runGncTests({ ok, approx, approxArr, test }) {
     ok(m.stale.NAV === 'ok' && m.stale.FSW === 'ok', 'fresh');
     ok(buildModel(st, 11.5, null).stale.NAV === 'stale', 'stale after 1 s wall');
     ok(buildModel(st, 11.5, null).stale.CONFIG === 'ok', 'config allowed 2.5 s');
-    ok(m.text.linkLat === '100', 'latency ms ' + m.text.linkLat);
+    ok(Math.abs(m.linkView.latencyMs - 100) < 0.01, 'local link latency [ms] ' + m.linkView.latencyMs); // CUC resolution 1/65536 s
+    // Staleness follows the ground service's link states when there are any, not the local clock.
+    const server = { source: 'server', lossPercent: 0, latencyMs: 1, apids: { 272: { state: 'stale' }, 256: { state: 'ok' } } };
+    const sm = buildModel(st, 10.2, server);
+    ok(sm.stale.NAV === 'stale' && sm.stale.FSW === 'ok' && sm.stale.CONFIG === 'none' && sm.linkView === server, 'ground link states win');
+    ok(fallbackStaleAfter(0x101) === 2.5 && fallbackStaleAfter(0x161) === 2.5 && fallbackStaleAfter(0x110) === 1 && fallbackStaleAfter(0x100) === 1, 'fallback staleness rule');
+    ok(localLinkConfig({ staleAfterFor: (a) => (a === 272 ? 9 : 1) }).staleAfter(272) === 9, 'hello staleness wins over the fallback');
     ok(formatLatitude(-0.1) === '5.7295780 S' && formatLongitude(-0.1) === '5.7295780 W' && formatLongitude(0.1).endsWith('E'), 'lat/lon format');
     const tl = createModeTimeline();
     tl.update(0, 0); tl.update(0, 1); tl.update(1, 2); tl.update(2, 3);
@@ -234,9 +245,9 @@ export function runGncTests({ ok, approx, approxArr, test }) {
   });
 
   test('parameter formatting', () => {
-    const st = createTelemetryStore();
+    const st = createStore();
     const add = (apid, user, seq, time) => st.ingest(decodeGroundFrame(K.packFrame({ apid, user, seq, time, groundTime: time + 0.1 })), 10);
-    const model = () => buildModel(st, 10, { fps: NaN });
+    const model = () => buildModel(st, 10, null);
     ok(formatParam({ param: 'navigation.altitude' }, st, model()) === '--', 'no data');
     add(0x100, K.packFsw(FSW), 0, 5); add(0x110, K.packNav(NAV), 0, 5); add(0x120, K.packGnc(GNC), 0, 5); add(0x101, K.packConfig(CFG), 0, 5);
     const m = model();
@@ -261,7 +272,15 @@ export function runGncTests({ ok, approx, approxArr, test }) {
     const m = engineMargins({ on: true, throttle: 1, pitch: 0.95 * lim * d, yaw: 0 }, { valid: true, pitch: 0.9 * lim * d, yaw: 0 });
     approx(m.cmdPct, 95, 'cmd percent of limit', 1e-9); approx(m.measPct, 90, 'meas percent', 1e-9);
     approx(m.errDeg, 0.05 * lim, 'tracking error', 1e-9);
-    ok(m.warn && !m.atLimit && m.throttleMax && !m.invalid, 'flags: warn at 90 percent, throttle at 100 percent');
+    ok(m.warn && !m.atLimit && m.throttleMax && !m.invalid, 'flags: one axis past the yellow limit, throttle at 100 percent');
+    // The gimbal lamps are the dictionary's per-axis limits, as the ground alarms check them, not the magnitude.
+    const diag = engineMargins({ on: true, throttle: 0.5, pitch: 0.8 * lim * d, yaw: 0.8 * lim * d }, null);
+    ok(diag.cmdPct > 100 && !diag.warn && !diag.atLimit, 'diagonal deflection inside both axis limits raises no lamp');
+    const pl = LIM.gimbalPitch;
+    ok(gimbalLevel({ pitch: pl.yellowHi, yaw: 0 }) === 0 && gimbalLevel({ pitch: pl.yellowHi + 1e-6, yaw: 0 }) === 1
+      && gimbalLevel({ pitch: 0, yaw: -(LIM.gimbalYaw.redHi + 1e-6) }) === 2 && gimbalLevel(null) === 0, 'gimbal limit boundaries');
+    const th = (v) => engineMargins({ on: true, throttle: v, pitch: 0, yaw: 0 }, null).throttleMax;
+    ok(!th(LIM.throttle.yellowHi) && th(LIM.throttle.yellowHi + 1e-4), 'throttle limit boundary');
     ok(engineMargins({ on: true, throttle: 0.5, pitch: lim * d, yaw: 0 }, { valid: false, pitch: 0, yaw: 0 }).atLimit, 'at the limit');
     const n = engineMargins({ on: true, throttle: 0.5, pitch: 0, yaw: 0 }, { valid: false, pitch: 0, yaw: 0 });
     ok(n.invalid && !n.warn, 'invalid gimbal sensor lamp');
@@ -283,18 +302,20 @@ export function runGncTests({ ok, approx, approxArr, test }) {
     ok(updateAgeState(-1).text === 'NONE YET' && !updateAgeState(-1).amber && !updateAgeState(-1).red, 'no update yet');
     ok(updateAgeState(NaN).text === '--', 'non-finite');
     ok(updateAgeState(0.5).text === '0.50' && !updateAgeState(0.5).amber, 'fresh');
-    ok(updateAgeState(NAV_STALE_AMBER_S + 0.1).amber && !updateAgeState(NAV_STALE_AMBER_S + 0.1).red, 'amber');
-    ok(updateAgeState(NAV_STALE_RED_S + 0.1).amber && updateAgeState(NAV_STALE_RED_S + 0.1).red, 'red');
-    const st = createTelemetryStore();
+    const { yellowHi, redHi } = LIM.gnssAge;
+    ok(updateAgeState(yellowHi + 0.1).amber && !updateAgeState(yellowHi + 0.1).red && !updateAgeState(yellowHi).amber, 'amber');
+    ok(updateAgeState(redHi + 0.1).amber && updateAgeState(redHi + 0.1).red, 'red');
+    ok(LIM.gnssAge.ignore.includes(-1) && LIM.altAge.ignore.includes(-1) && updateAgeState(LIM.altAge.redHi + 1, LIM.altAge).red, 'limits come from the dictionary');
+    const st = createStore();
     const add = (nav, seq, time) => st.ingest(decodeGroundFrame(K.packFrame({ apid: 0x110, user: K.packNav(nav), seq, time, groundTime: time + 0.1 })), 10);
-    ok(buildModel(st, 10, { fps: NaN }).text.gnssUpdAge === '--', 'no nav packet');
+    ok(buildModel(st, 10, null).text.gnssUpdAge === '--', 'no nav packet');
     add({ ...NAV, health: { psE: 1.5, psN: 2.5, giE: 3, giN: 4, ai: -0.5, gAge: 0.2, aAge: 4 } }, 0, 5);
-    let m = buildModel(st, 10, { fps: NaN });
+    let m = buildModel(st, 10, null);
     ok(m.text.gnssInnovMag === '5.00' && m.text.gnssUpdAge === '0.20' && m.text.altUpdAge === '4.00', 'derived text');
     ok(!m.lamps.gnssStaleAmber && m.lamps.altStaleAmber && m.lamps.altStaleRed, 'stale lamps');
     ok(formatParam({ param: 'navigation.positionSigmaNorth', dp: 2 }, st, m) === '2.50' && formatParam({ param: 'derived.altUpdAge' }, st, m) === '4.00', 'formatted');
     add({ ...NAV }, 1, 5.1);
-    m = buildModel(st, 10, { fps: NaN });
+    m = buildModel(st, 10, null);
     ok(m.text.gnssUpdAge === 'NONE YET' && !m.lamps.gnssStaleRed, 'age -1');
     const w = st.series(['navigation.positionSigmaEast', 'navigation.gnssInnovationNorth', 'navigation.altimeterInnovation'], 0);
     ok(w[0].length === 2 && w[1][0] === 1.5 && w[2][0] === 4 && w[3][0] === -0.5, 'columns stored');
@@ -375,7 +396,7 @@ export function runGncTests({ ok, approx, approxArr, test }) {
     ok(d.engines.length === 6 && d.engines[1].state === 3 && d.engines[1].on && !d.engines[1].valid, 'record fields');
     approx(d.engines[1].command, 0.25, 'command'); approx(d.engines[1].throttle, 0.2, 'throttle', 1e-6);
     ok(P.decodePayload(0x150, new DataView(new ArrayBuffer(71))) === null, 'wrong length rejected');
-    const st = createTelemetryStore();
+    const st = createStore();
     const add = (apid, user, seq, time) => st.ingest(decodeGroundFrame(K.packFrame({ apid, user, seq, time, groundTime: time + 0.1 })), 10);
     ok(buildModel(st, 10, null).engines[0].state === '--' && buildModel(st, 10, null).text.rvacStatus === '--', 'no packet');
     add(0x150, K.packEngineStatus(ENG), 0, 5);
@@ -401,10 +422,11 @@ export function runGncTests({ ok, approx, approxArr, test }) {
     ok(differentialThrottle([{ on: true, throttle: 0.5 }, { on: true, throttle: 0.53 }, { on: true, throttle: 0.5 }]).active, 'above threshold');
     ok(!differentialThrottle([{ on: false, throttle: 0 }, { on: false, throttle: 0 }, { on: false, throttle: 0 }]).active, 'all off');
     ok(Number.isNaN(differentialThrottle(null).spread) && !differentialThrottle(null).active, 'no data');
-    // Margins use the power record when present.
-    const mg = engineMargins({ on: true, throttle: 0.5, pitch: 0, yaw: 0 }, null, P.GIMBAL_LIMIT_DEG, {}, { on: true, command: 1, throttle: 0.9 });
-    ok(mg.throttleMax && Math.abs(mg.throttleActualPct - 90) < 1e-4, 'margin throttle flag from power command');
-    ok(!engineMargins({ on: true, throttle: 1, pitch: 0, yaw: 0 }, null, P.GIMBAL_LIMIT_DEG, {}, { on: true, command: 0.5, throttle: 0.5 }).throttleMax, 'power command wins over guidance');
+    // The actual throttle comes from the power record; the lamp follows the guidance command, the
+    // parameter the dictionary limits.
+    const mg = engineMargins({ on: true, throttle: 1, pitch: 0, yaw: 0 }, null, P.GIMBAL_LIMIT_DEG, {}, { on: true, command: 0.5, throttle: 0.9 });
+    ok(mg.throttleMax && Math.abs(mg.throttleActualPct - 90) < 1e-4, 'lamp from the command, actual from the power record');
+    ok(!engineMargins({ on: false, throttle: 1, pitch: 0, yaw: 0 }, null).throttleMax, 'engine off: no throttle lamp');
     const rv = (state, on) => ({ engines: [0, 1, 2, 3, 4, 5].map((i) => (i === 4 ? ES(state, on, true, 0, 0) : ES(0, false, true, 0, 0))) });
     ok(rvacSummary(rv(3, true)) === 'INHIBITED' && rvacSummary(rv(2, true)) === 'RUNNING' && rvacSummary(rv(1, true)) === 'STARTING' && rvacSummary(rv(0, true)) === 'COMMANDED ON', 'rvac summaries');
     // Screens: actuators carries the power panel and the six-engine chart; RVac chart series expand to six.
@@ -437,7 +459,7 @@ export function runGncTests({ ok, approx, approxArr, test }) {
     approxArr([c.armOpenAngle, c.armClosedAngle, c.windowLateral, c.windowAlong, c.windowSink, c.windowTilt], [20 * D2R, 14.5 * D2R, 0.7, 1.5, 1.5, 3 * D2R], 'config window', 1e-4);
     ok(P.decodePayload(0x160, new DataView(new ArrayBuffer(39))) === null, 'wrong length rejected');
 
-    const st = createTelemetryStore();
+    const st = createStore();
     const add = (apid, user, seq, time) => st.ingest(decodeGroundFrame(K.packFrame({ apid, user, seq, time, groundTime: time + 0.1 })), 10);
     const none = buildModel(st, 10, null);
     ok(none.text.catchSide === '--' && !none.lamps.catchNoGo && none.stale.CATCH === 'none', 'absent: dashes, no lamp, no data');
@@ -515,5 +537,53 @@ export function runGncTests({ ok, approx, approxArr, test }) {
     ok(got.length === 2 && got[1].apid === 0x100, 'hello and packet dispatched');
     socks[0].onmessage({ data: JSON.stringify({ type: 'hello', protocol: 1, stream: 'truth' }) });
     ok(errs.length === 1 && c.getState().startsWith('error:'), 'wrong stream is fatal');
+  });
+
+  test('wsClient hands other JSON messages to onMessage only', () => {
+    const socks = [], msgs = [], other = [];
+    class WS { constructor() { socks.push(this); } send() {} close() {} }
+    const c = createWsClient({
+      url: 'ws://x', WebSocketImpl: WS, nowFn: () => 0, decodeBinary: decodeGroundFrame,
+      onMessage: (m) => msgs.push(m.type), onHello: () => other.push('hello'), onRunStarted: () => other.push('run'),
+    });
+    c.connect(); socks[0].onopen();
+    for (const m of [{ type: 'hello', protocol: 1 }, { type: 'run_started' }, { type: 'state' }, { type: 'link' }, { type: 'alarm' }]) socks[0].onmessage({ data: JSON.stringify(m) });
+    socks[0].onmessage({ data: 'not json' });
+    ok(msgs.join() === 'state,link,alarm' && other.join() === 'hello,run', 'routing: ' + msgs.join());
+    // A client without onMessage ignores them (the truth stream client).
+    const quiet = createWsClient({ url: 'ws://y', WebSocketImpl: WS, nowFn: () => 0, decodeBinary: decodeGroundFrame });
+    quiet.connect(); socks[1].onopen();
+    socks[1].onmessage({ data: JSON.stringify({ type: 'state' }) });
+    ok(quiet.getState() === 'open', 'ignored without a handler');
+  });
+
+  test('history columns and rank parameters', () => {
+    ok(PARAM_APID['fsw_status.mode'] === 0x100 && PARAM_APID['gnss.fixType'] === 0x140, 'mode and fix type are stored for the rebuild after backfill');
+    for (const [apid, list] of Object.entries(HISTORY_RANK)) {
+      for (const path of list) { const q = parseParam(path); ok(q && !q.derived && q.apid === Number(apid), 'rank parameter of its APID: ' + path); }
+    }
+  });
+
+  test('alarm text for the GNC console', () => {
+    const A = (key, extra = {}) => ({ id: 1, key, title: 'Server title', severity: 'caution', state: 'active_unack', value: null, unit: '', limit: '', raisedAt: 1, apid: 0, ...extra });
+    let d = describeAlarm(A('actuator_feedback.engines[1].pitch', { value: 0.25, unit: 'rad', limit: '> 0.2356 rad' }));
+    ok(d.title === 'SL2 gimbal pitch' && d.value === '14.32 deg' && d.limit === '> 13.5 deg', 'gimbal in degrees: ' + JSON.stringify(d));
+    d = describeAlarm(A('navigation.angularRate[2]', { value: -0.8, unit: 'rad/s', limit: '< -0.7 rad/s' }));
+    ok(d.title === 'Body rate Z' && d.value === '-45.84 deg/s' && d.limit === '< -40.11 deg/s', 'rate: ' + JSON.stringify(d));
+    d = describeAlarm(A('guidance_control.engines[0].throttle', { value: 0.53, unit: 'fraction', limit: '> 0.995 fraction', state: 'rtn_unack' }));
+    ok(d.value === 'back at 53 %' && d.limit === '> 99.5 %', 'fraction in percent, returned value marked: ' + JSON.stringify(d));
+    d = describeAlarm(A('engine_status.engines[4].state', { value: 3, limit: 'state = 3' }));
+    ok(d.title === 'RV2 engine state' && d.value === 'INHIBITED' && d.limit === 'state = INHIBITED', 'enum: ' + JSON.stringify(d));
+    d = describeAlarm(A('gnss.fixType', { value: 0, limit: 'state in {0, 1}' }));
+    ok(d.value === 'NO FIX' && d.limit === 'state in {NO FIX, SPS}', 'enum set: ' + JSON.stringify(d));
+    d = describeAlarm(A('fsw_status.flags.navValid', { value: false, limit: 'state = false' }));
+    ok(d.title === 'Navigation not valid' && d.value === '' && d.limit === 'state = false', 'boolean: ' + JSON.stringify(d));
+    d = describeAlarm(A('navigation.gnssUpdateAge', { value: 1.34, unit: 's', limit: '> 1 s' }));
+    ok(d.title === 'GNSS update age' && d.value === '1.34 s' && d.limit === '> 1 s', 'plain');
+    d = describeAlarm(A('link.all', { limit: 'every received APID stale' }));
+    ok(d.title.startsWith('ALL TELEMETRY STALE') && d.value === '' && d.limit === '', 'link.all says what happened once');
+    ok(describeAlarm(A('link.272', { limit: '> 1 s', apid: 272 })).title === 'NAV telemetry stale' && describeAlarm(A('link.272')).value === '', 'link apid, null value');
+    ok(describeAlarm(A('link.loss')).title === 'Downlink packet loss', 'loss');
+    ok(describeAlarm(A('selftest.synthetic', { title: 'Self-test alarm' })).title === 'Self-test alarm', 'unknown key keeps the server title');
   });
 }

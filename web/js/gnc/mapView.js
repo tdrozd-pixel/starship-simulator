@@ -1,6 +1,6 @@
 // Top-down position map, pad centered, north up, auto scaling. DOM/canvas only. The trail and fixes
 // live here (collected on every screen); draw(canvas, ...) paints them on whichever canvas is shown.
-import { fitCanvas, COLORS } from './canvasUtil.js';
+import { fitCanvas, COLORS } from '../console/canvasUtil.js';
 import { geodeticToEnu } from './geodesy.js';
 import { mastCorners, armSegment, approachLine, hasApproachLine } from './corridorView.js';
 

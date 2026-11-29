@@ -1,9 +1,10 @@
-// GNC packet user-data decoders (big-endian), built on the generated gncPackets.generated.js.
+// GNC packet user-data decoders (big-endian), built on the generated console/telemetry.generated.js.
 // Layouts: telemetry/dictionary.json, docs/telemetry/gnc_packets.md. Pure module.
 
-import { PACKETS, ENUMS, CONSTANTS, DECODERS, USER_LENGTH } from './gncPackets.generated.js';
+import { PACKETS, ENUMS, CONSTANTS, DECODERS, USER_LENGTH, PACKET_DEFS, DICTIONARY_HASH } from '../console/telemetry.generated.js';
+import { labelsByValue } from '../console/dictionary.js';
 
-export { PACKETS, ENUMS, USER_LENGTH };
+export { PACKETS, ENUMS, USER_LENGTH, PACKET_DEFS, DICTIONARY_HASH };
 
 // APIDs and short console names; the numbers come from the generated dictionary.
 export const APID = {
@@ -18,7 +19,6 @@ export const APID_NAMES = {
   [APID.CATCH_STATUS]: 'CATCH', [APID.CATCH_CONFIG]: 'CATCHCFG',
 };
 // Indexed by enum value (values may have gaps, e.g. a retired mode).
-const labelsByValue = (list) => { const a = []; for (const e of list) a[e.value] = e.label; return a; };
 export const MODE_NAMES = labelsByValue(ENUMS.mode);
 export const FIX_TYPE_NAMES = labelsByValue(ENUMS.gnssFixType);
 export const ENGINE_STATE_NAMES = labelsByValue(ENUMS.engineState);

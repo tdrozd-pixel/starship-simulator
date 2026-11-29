@@ -1,9 +1,13 @@
 """GNC console checks for run_web_tests.py: a Python cross-check of the packet decoders and a
 page smoke test driven through window.__gncInject (no server needed)."""
+import json
 import math
+import os
 import struct
+import tempfile
+import urllib.parse
 
-SHOT = "C:/Users/Taras/AppData/Local/Temp/claude/b512f2bc3954477c/9e5da832-41ed-4e6d-8b57-396e9d227ae1/scratchpad/gnc_shot.png"
+SHOT = os.path.join(os.environ.get("GNC_SHOT_DIR", tempfile.gettempdir()), "gnc_shot.png")
 TARGET = (math.radians(25.996603), math.radians(-97.158251), -22.0)  # lat [rad], lon [rad], height [m]
 E2 = 0.00669437999014
 
@@ -22,8 +26,25 @@ def ground_frame(run, ground_time, apid, seq, t, user):
     return struct.pack("<4sHHIHHd", b"STLM", 1, 1, run, len(ccsds), 0, ground_time) + ccsds
 
 
-def pack_nav(q, rate, force, alt, vz, rng, valid, east, north, ve, vn, be, bn):
-    return struct.pack(">4f3f3f3fB3x6f", *q, *rate, *force, alt, vz, rng, 1 if valid else 0, east, north, ve, vn, be, bn)
+def pack_nav(q, rate, force, alt, vz, rng, valid, east, north, ve, vn, be, bn,
+             health=(0.05, 0.06, 0.02, 0.02, 0.01, -0.01, 0.02, 0.05, 0.01)):
+    """health: position sigma E/N, velocity sigma E/N, GNSS innovation E/N, altimeter innovation, update ages."""
+    return struct.pack(">4f3f3f3fB3x6f9f", *q, *rate, *force, alt, vz, rng, 1 if valid else 0, east, north, ve, vn, be, bn,
+                       *health)
+
+
+def pack_engines(engines):
+    return b"".join(struct.pack(">BBBxff", 1 if on else 0, state, 1 if valid else 0, cmd, thr)
+                    for on, state, valid, cmd, thr in engines)
+
+
+def pack_catch_status():
+    return struct.pack(">BBBB9f", 0, 0, 0, 0, *([0.0] * 9))
+
+
+def pack_catch_config():
+    return struct.pack(">B3x19f", 0, 42.0, 0.0, 45.0, 1.0, 0.0, 0.0, 60.0, 0.0, 6.0, 145.0, 8.0, 6.0, 16.0, 0.35, 0.08,
+                       0.7, 1.5, 1.5, 0.05)
 
 
 def pack_fsw(mode, flags, fixes, cycles, tim, prop, mass):
@@ -54,10 +75,10 @@ def cross_check(page, fails):
     nav = dict(q=(0.9, 0.1, -0.2, 0.3), rate=(0.01, -0.02, 0.03), force=(0.1, 0.2, 9.8), alt=12.5, vz=-1.25,
                rng=12.75, valid=True, east=3.5, north=-4.25, ve=0.5, vn=-0.5, be=0.01, bn=-0.02)
     user = pack_nav(**nav)
-    assert len(user) == 80, len(user)
+    assert len(user) == 116, len(user)
     got = page.evaluate(
         """async (hex) => {
-          const c = await import('/js/gnc/ccsds.js');
+          const c = await import('/js/console/ccsds.js');
           const g = await import('/js/gnc/gncPackets.js');
           const b = new Uint8Array(hex.match(/../g).map(h => parseInt(h, 16)));
           const r = c.decodeGroundFrame(b.buffer);
@@ -74,6 +95,7 @@ def cross_check(page, fails):
         "altitude": nav["alt"], "verticalVelocity": nav["vz"], "altimeterRange": nav["rng"],
         "east": nav["east"], "north": nav["north"], "velocityEast": nav["ve"],
         "velocityNorth": nav["vn"], "accelBiasEast": nav["be"], "accelBiasNorth": nav["bn"],
+        "positionSigmaEast": 0.05, "positionSigmaNorth": 0.06, "gnssInnovationNorth": -0.01, "altimeterUpdateAge": 0.01,
     }
     for k, v in exp.items():
         vs = list(v) if isinstance(v, tuple) else [v]
@@ -92,7 +114,7 @@ def build_flight(run=5):
     m_rad = 6378137.0 * (1 - E2) / (1 - E2 * math.sin(lat0) ** 2) ** 1.5
     n_rad = 6378137.0 / math.sqrt(1 - E2 * math.sin(lat0) ** 2)
     frames = []
-    seq = {a: 0 for a in (0x100, 0x101, 0x110, 0x120, 0x130, 0x140)}
+    seq = {a: 0 for a in (0x100, 0x101, 0x110, 0x120, 0x130, 0x140, 0x150, 0x160, 0x161)}
 
     def add(apid, t, user):
         frames.append(ground_frame(run, t + 0.15, apid, seq[apid], t, user).hex())
@@ -119,8 +141,12 @@ def build_flight(run=5):
             lat = lat0 + (north + 0.4) / m_rad
             lon = lon0 + (east + 0.3) / (n_rad * math.cos(lat0))
             add(0x140, t, pack_gnss(2, 17, 22, t - 0.05, lat, lon, h0 + alt + 0.5, (0.0, 0.0, 0.0), 0.02, 0.04))
+            add(0x150, t, pack_engines([(on, 2 if on else 0, True, thr, thr) for on, thr, _, _ in eng_cmd]
+                                       + [(False, 0, True, 0.0, 0.0)] * 3))
+            add(0x160, t, pack_catch_status())
         if k % 50 == 0:
             add(0x101, t, pack_config(lat0, lon0, h0, 50.0, 1.5, 30.0))
+            add(0x161, t, pack_catch_config())
     t_end = (steps - 1) * 0.02
     return frames, seq, steps, (20 * math.exp(-t_end / 8), -12 * math.exp(-t_end / 8))
 
@@ -182,9 +208,10 @@ def smoke(browser, base, fails):
     ctx.close()
 
 
-SCREEN_CHARTS = {
-    "overview": ["alt", "vz"], "gnc": ["att", "rate", "alt", "vz", "accel"], "actuators": ["thr", "gimbal"],
-    "nav": ["pos", "vel"], "fsw": [],
+SCREEN_CHARTS = {  # chart ids per ascent screen, in tab order
+    "overview": ["alt", "vz"], "gnc": ["att", "rate", "atterr", "alt", "vz", "accel"],
+    "actuators": ["thr", "engthr", "thrdev", "gimbal"], "nav": ["pos", "vel"], "navhealth": ["sigpos", "altinnov", "innov"],
+    "fsw": [],
 }
 SHOWN = "[...document.querySelectorAll('.screen')].map(e => e.dataset.screen)"
 STATE = "(() => { const s = window.__gncState(); return {regime: s.regime, screen: s.screen, follow: s.follow, mode: s.mode}; })()"
@@ -242,7 +269,9 @@ def screens(browser, base, fails):
     page.keyboard.press("3")
     expect("actuators", "key 3")
     page.keyboard.press("5")
-    expect("fsw", "key 5")
+    expect("navhealth", "key 5")
+    page.keyboard.press("6")
+    expect("fsw", "key 6")
     page.evaluate("location.hash = '#/ascent/nav'")
     page.wait_for_function("window.__gncState().screen === 'nav'")
     expect("nav", "hash")
@@ -251,7 +280,7 @@ def screens(browser, base, fails):
     # Switching builds the screen from history at once and draws its charts.
     t0 = page.evaluate("performance.now()")
     page.keyboard.press("2")
-    page.wait_for_function("window.__gncCharts.ids().length === 5")
+    page.wait_for_function("window.__gncCharts.ids().length === 6")
     build_ms = page.evaluate(f"performance.now() - {t0}")
     if build_ms > 400:  # generous: includes the harness round trips
         fails.append(f"gnc screens: screen switch took {build_ms:.0f} ms")
@@ -268,7 +297,7 @@ def screens(browser, base, fails):
     grew = {k for k, v in after["byId"].items() if v > before["byId"].get(k, 0)}
     if grew != {"pos", "vel"}:
         fails.append(f"gnc screens: charts drawn while on nav: {sorted(grew)}")
-    page.keyboard.press("5")  # fsw: no charts at all
+    page.keyboard.press("6")  # fsw: no charts at all
     before = page.evaluate("window.__gncCharts.draws()")["total"]
     page.evaluate(INJECT_MANY, extra_frames(seq, 42.0, 100))
     page.wait_for_timeout(700)
@@ -372,6 +401,173 @@ def screens(browser, base, fails):
         fails.append(f"gnc screens: sockets {sockets}")
     fails += ["gnc screens: " + e for e in errors]
     print(f"gnc screens: routing, drawing, reload, planned regimes, follow ({' > '.join(seen)}), popovers checked")
+
+
+def ground_alarm(aid, key, severity, state, value=None, unit="", limit="", raised=20.0, apid=0, title=None):
+    return {"id": aid, "key": key, "title": title or key, "severity": severity, "state": state, "value": value,
+            "unit": unit, "limit": limit, "raisedAt": raised, "ackedAt": None, "rtnAt": None, "apid": apid}
+
+
+def frame_info(hexframe):
+    """(apid, onboard time) of a hex ground frame."""
+    b = bytes.fromhex(hexframe)
+    apid = struct.unpack(">H", b[24:26])[0] & 0x7FF
+    coarse, fine = struct.unpack(">IH", b[30:36])
+    return apid, coarse + fine / 65536
+
+
+def alarms(browser, base, fails):
+    """Mocked ground service (WebSocket and /api/v1): join with history backfill (one 503 first), alarm
+    banner, ACK and ACK ALL, event gap fill, link.all, run change and reconnect."""
+    ctx = browser.new_context(viewport={"width": 1920, "height": 1080})
+    page = ctx.new_page()
+    errors, sent, sockets, history, event_requests = [], [], [], [], []
+    page.on("pageerror", lambda e: errors.append("pageerror: " + str(e)))
+    frames, _, _, _ = build_flight()
+    info = [(frame_info(f), f) for f in frames]
+    join_at = 22.0  # [s] the console joins here: value table = newest frame of each APID before it
+    table = {}
+    for (apid, t), f in info:
+        if t <= join_at:
+            table[apid] = (t, f)
+    busy = {"left": 1}
+    link = {"lossPercent": 0.1, "apids": {str(a): {"state": "ok", "received": 100, "lost": 1, "lastSeq": 100, "ageSec": 0.01,
+                                                    "onboardTime": join_at, "latencyMs": 50.0} for a in table}}
+    state = {"type": "state", "runId": 5, "met": join_at, "groundTime": join_at + 0.15, "alarms": [], "link": link,
+             "lastEventSeq": 0}
+
+    def on_socket(ws):
+        sockets.append(ws)
+        ws.on_message(lambda m: sent.append(json.loads(m)))
+        ws.send(json.dumps({"type": "hello", "stream": "telemetry", "protocol": 1, "runId": 5, "timeScale": 1.0,
+                            "ground": 1, "dictionaryVersion": 1, "dictionaryHash": dictionary_hash["value"], "stale": {}}))
+        for _, f in sorted(table.values()):
+            ws.send(bytes.fromhex(f))
+        ws.send(json.dumps(state))
+
+    def on_history(route):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(route.request.url).query)
+        history.append(route.request.url)
+        if busy["left"] > 0:
+            busy["left"] -= 1
+            route.fulfill(status=503, content_type="application/json", body='{"error":"busy"}')
+            return
+        apid, lo, hi = int(q["apid"][0]), float(q["from"][0]), float(q["to"][0])
+        body = b"".join(bytes.fromhex(f) for (a, t), f in info if a == apid and lo <= t <= hi)
+        route.fulfill(status=200, content_type="application/octet-stream", body=body)
+
+    def on_events(route):
+        event_requests.append(route.request.url)
+        ev = {"eventSeq": 3, "kind": "raised", "t": 22.2,
+              "alarm": ground_alarm(3, "gnss.horizontalSigma", "caution", "active_unack", 0.9, "m", "> 0.5 m", 22.2, 320)}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"runId": 5, "events": [ev], "next": 3}))
+
+    dictionary_hash = {}
+    page.goto(base + "/tests/test.html")
+    dictionary_hash["value"] = page.evaluate("async () => (await import('/js/console/telemetry.generated.js')).DICTIONARY_HASH")
+    page.route_web_socket("**/ws/telemetry", on_socket)
+    page.route("**/api/v1/history*", on_history)
+    page.route("**/api/v1/alarms*", on_events)
+    page.goto(base + "/gnc/#/landing/overview")
+    page.wait_for_function("typeof window.__gncState === 'function' && window.__gncState().sampleCounts.nav > 500", timeout=15000)
+    page.wait_for_timeout(500)
+
+    def st():
+        return page.evaluate("window.__gncState()")
+
+    def check(cond, what):
+        if not cond:
+            fails.append("gnc alarms: " + what)
+
+    def banner():
+        return page.locator("#alarm-slot .alarm-text").inner_text(), page.get_attribute("#alarm-slot", "class")
+
+    def push(msg):
+        sockets[-1].send(json.dumps(msg))
+        page.wait_for_timeout(250)
+
+    def alarm_msg(seq, alarm, kind="raised"):
+        push({"type": "alarm", "eventSeq": seq, "kind": kind, "t": 22.0 + seq, "alarm": alarm})
+
+    s = st()
+    check(s["firstTime"]["nav"] < 0.1 and len(s["segments"]) == 5 and s["segments"][0]["t0"] < 0.1,
+          f"backfill and timeline rebuild: first nav {s['firstTime']}, segments {s['segments']}")
+    check(len(history) >= 6 and "rank=" in "".join(history), f"history requests {len(history)}")
+    check(s["linkSource"] == "server" and s["received"] and s["alarmsKnown"], f"server link {s['linkSource']}")
+    check(page.locator("#notice").inner_text() == "", f"unexpected notice {page.locator('#notice').inner_text()!r}")
+    text, cls = banner()
+    check(text == "NO ACTIVE ALARMS" and "none" in cls and page.locator("#ack-btn").is_hidden(), f"quiet banner {text!r} {cls}")
+
+    gimbal = ground_alarm(1, "actuator_feedback.engines[0].pitch", "caution", "active_unack", 0.25, "rad", "> 0.2356 rad", 22.5, 304)
+    alarm_msg(1, gimbal)
+    text, cls = banner()
+    check(text == "CAUTION SL1 gimbal pitch 14.32 deg [limit > 13.5 deg]" and "caution" in cls and "flashing" in cls, f"caution banner {text!r} {cls}")
+    check(page.locator("#ack-all-btn").is_hidden(), "ACK ALL with one alarm")
+    page.click("#ack-btn")
+    page.wait_for_timeout(200)
+    check(sent == [{"type": "ack", "alarmId": 1}], f"ack sent {sent}")
+    alarm_msg(2, dict(gimbal, state="active_ack", ackedAt=23.0), "acknowledged")
+    text, cls = banner()
+    check("flashing" not in cls and page.locator("#ack-btn").is_hidden(), f"acked: steady {cls}")
+    # Event 3 is missing: event 4 makes the console fetch /api/v1/alarms?since=2.
+    alarm_msg(4, ground_alarm(4, "navigation.gnssUpdateAge", "warning", "active_unack", 3.4, "s", "> 3 s", 23.0, 272))
+    check(len(event_requests) == 1 and "since=2" in event_requests[0], f"gap request {event_requests}")
+    check(sorted(a["id"] for a in st()["alarms"]) == [1, 3, 4], f"gap filled {[a['id'] for a in st()['alarms']]}")
+    check(not page.locator("#ack-all-btn").is_hidden(), "ACK ALL shown with two unacknowledged")
+    page.click("#ack-all-btn")
+    page.wait_for_timeout(200)
+    check(sent[-1] == {"type": "ack_all"}, f"ack all sent {sent[-1:]}")
+    alarm_msg(5, ground_alarm(5, "link.all", "warning", "active_unack", None, "", "every received APID stale", 30.0, 0))
+    text, cls = banner()
+    check(text.startswith("WARNING ALL TELEMETRY STALE") and "+3 more" in text and "warning" in cls, f"link.all leads: {text!r}")
+    page.click("#alarm-slot .alarm-text")
+    rows = page.locator("#alarm-list .alarm-row")
+    check(rows.count() == 4 and rows.first.get_attribute("data-alarm") == "link.all", f"alarm list rows {rows.count()}")
+    page.locator('#alarm-list .alarm-row[data-alarm="gnss.horizontalSigma"] .ack-btn').click()
+    page.wait_for_timeout(200)
+    check(sent[-1] == {"type": "ack", "alarmId": 3}, f"ack from the list {sent[-1:]}")
+    check(page.locator('#alarm-list .alarm-row[data-alarm="actuator_feedback.engines[0].pitch"] .ack-btn').is_disabled(), "acked row has no ack")
+    page.click("#menu-btn")
+    check(page.locator("#alarm-list").is_hidden() and not page.locator("#menu").is_hidden(), "popovers exclusive with the alarm list")
+    page.keyboard.press("Escape")
+    push({"type": "ack_rejected", "alarmId": 9, "reason": "unknown_alarm"})
+    check("ACK refused (alarm 9): unknown alarm" in page.locator("#notice").inner_text(), "ack rejection notice")
+    alarm_msg(6, ground_alarm(5, "link.all", "warning", "normal", None, "", "", 30.0, 0), "cleared")
+    check(all(a["key"] != "link.all" for a in st()["alarms"]), "state normal removes the alarm")
+
+    # Run change: run_started, new frames, new state. Ids restart; a late old alarm is ignored.
+    page.click("#alarm-slot .alarm-text")
+    push({"type": "run_started", "runId": 6, "seed": 1})
+    text, cls = banner()
+    s = st()
+    check(text == "ALARM STATE UNKNOWN" and page.locator("#ack-btn").is_hidden() and page.locator("#ack-all-btn").is_hidden()
+          and page.locator("#alarm-list").is_hidden() and not s["alarms"] and s["sampleCounts"]["nav"] == 0 and not s["segments"],
+          f"run change clears: {text!r} {s['sampleCounts']}")
+    alarm_msg(7, gimbal)
+    check(not st()["alarms"], "an alarm before the new state is ignored")
+    nav_user = pack_nav((1, 0, 0, 0), (0, 0, 0), (0, 0, 9.8), 1, 0, 1, True, 0, 0, 0, 0, 0, 0)
+    sockets[-1].send(ground_frame(6, 0.25, 0x110, 0, 0.1, nav_user))
+    page.wait_for_timeout(100)
+    n_history = len(history)
+    push({"type": "state", "runId": 6, "met": 0.1, "groundTime": 0.25, "alarms": [], "link": {"lossPercent": 0, "apids": {}},
+          "lastEventSeq": 0})
+    s = st()
+    check(s["sampleCounts"]["nav"] == 1 and banner()[0] == "NO ACTIVE ALARMS" and len(history) == n_history, f"state keeps new frames: {s['sampleCounts']}")
+
+    # Reconnect: the server drops the socket; the console clears, rejoins and backfills again.
+    sockets[-1].close()
+    page.wait_for_function("window.__gncState().connState !== 'open'", timeout=3000)
+    page.wait_for_timeout(100)
+    check("RECONNECT" in page.locator("#conn").inner_text() or "CONNECT" in page.locator("#conn").inner_text(), "connection badge while down")
+    check(banner()[0] == "ALARM STATE UNKNOWN", f"no 'no alarms' claim while disconnected: {banner()[0]!r}")
+    page.wait_for_function("window.__gncState().connState === 'open' && window.__gncState().sampleCounts.nav > 500", timeout=15000)
+    page.wait_for_timeout(500)  # the timeline is rebuilt when the last APID's history has arrived
+    s = st()
+    check(len(sockets) == 2 and len(history) > n_history and s["runId"] == 5 and s["firstTime"]["nav"] < 0.1 and len(s["segments"]) == 5,
+          f"reconnect backfill: sockets {len(sockets)}, history {len(history)}, run {s['runId']}, {s['firstTime']}, segments {s['segments']}")
+    fails += ["gnc alarms: " + e for e in errors]
+    print(f"gnc alarms: {len(history)} history requests, {len(event_requests)} event requests, sent {len(sent)} acks")
+    ctx.close()
 
 
 PERF_DRIVER = """async () => {

@@ -69,7 +69,7 @@ const BUILDERS = {
       tr.append(h('td', '', r.label));
       const cells = spec.head ? r.cells.map(() => h('td', '', '--')) : [h('td', '', '--')];
       tr.append(...cells);
-      for (let i = r.cells.length; spec.head && i < spec.head.length; i++) tr.append(h('td', '', '--')); // short rows: blank cells
+      for (let i = r.cells.length; spec.head && i < spec.head.length; i++) tr.append(h('td')); // short rows: blank cells
       t.append(tr);
       const unit = r.unit !== undefined ? r.unit : (spec.head ? '' : ctx.params.paramUnit(r.cells[0]));
       return { r, unit, sets: cells.map(textCell) };

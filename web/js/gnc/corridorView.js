@@ -4,7 +4,7 @@
 // seat), the lower panel the along-axis error. Drawn from catch_status and catch_config only
 // (downlinked telemetry, never truth). The geometry helpers at the top are pure and unit tested; the
 // canvas drawing at the bottom is DOM-bound and runs only while the screen is shown.
-import { fitCanvas, COLORS } from './canvasUtil.js';
+import { fitCanvas, COLORS } from '../console/canvasUtil.js';
 
 // ---- Pure geometry (target-frame ENU, metres) ----
 
@@ -174,9 +174,12 @@ export function drawCorridor(canvas, status, cfg, trail) {
     ctx.setLineDash([]);
   }
 
-  // Trail and current position.
-  const trailPath = (xs, ys, X2, Y2) => {
+  // Trail and current position. Each trail is clipped to its panel: early in the descent the samples
+  // exceed the largest axis step.
+  const trailPath = (xs, ys, X2, Y2, y0, y1) => {
     if (n < 2) return;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(left, y0, right - left, y1 - y0); ctx.clip();
     ctx.strokeStyle = COLORS.cyan; ctx.lineWidth = 1.5;
     ctx.beginPath();
     let started = false;
@@ -185,9 +188,10 @@ export function drawCorridor(canvas, status, cfg, trail) {
       if (started) ctx.lineTo(X2(xs[i]), Y2(ys[i])); else { ctx.moveTo(X2(xs[i]), Y2(ys[i])); started = true; }
     }
     ctx.stroke();
+    ctx.restore();
   };
-  trailPath(along, lateral, X, topY);
-  trailPath(along, height, X, sideY);  // (height here is the along-axis error, see above)
+  trailPath(along, lateral, X, topY, topY0, topY1);
+  trailPath(along, height, X, sideY, sideY0, sideY1);  // (height here is the along-axis error, see above)
   const ring = status.go ? COLORS.green : status.corridorOk ? COLORS.amber : COLORS.red;
   const marker = (x, y) => {
     ctx.fillStyle = COLORS.white;
@@ -208,14 +212,14 @@ export function drawCorridor(canvas, status, cfg, trail) {
   ctx.fillText('LATERAL ERROR [m] (+b down) against height above the seat', left + 4, topY0 + 12);
   ctx.fillText('ALONG-AXIS ERROR [m] (+ = short of the seat)', left + 4, sideY0 + 12);
   ctx.fillStyle = COLORS.dim; ctx.textAlign = 'right';
-  ctx.fillText('+' + ex.lateralMax + ' (+b)', left - 4, topY(ex.lateralMax) + 10);
-  ctx.fillText('-' + ex.lateralMax, left - 4, topY(-ex.lateralMax));
+  ctx.fillText('+' + ex.lateralMax, left - 4, topY(ex.lateralMax));
+  ctx.fillText('-' + ex.lateralMax, left - 4, topY(-ex.lateralMax) + 10);
   ctx.fillText('0', left - 4, topY(0) + 4);
   ctx.fillText('+' + ex.heightMax, left - 4, sideY(ex.heightMax) + 10);
   ctx.fillText('0', left - 4, sideY(0) + 4);
-  ctx.textAlign = 'center';
-  ctx.fillText('SEAT HEIGHT', X(0), sideY1 + 12);
-  ctx.fillText(ex.alongMax + ' m above', X(ex.alongMax) - 22, sideY1 + 12);
+  // Shared horizontal axis: its two ends only, each aligned inward so neither is clipped.
+  ctx.textAlign = 'left';
+  ctx.fillText(ex.alongMax + ' m above', left, sideY1 + 12);
   ctx.textAlign = 'right';
-  ctx.fillText('ship descends from the left; amber funnel (flight software gate), green dashed catch window', right, sideY1 + 12);
+  ctx.fillText('SEAT HEIGHT', Math.min(right, X(0) + 34), sideY1 + 12);
 }

@@ -1,5 +1,5 @@
 // One gimbal box per engine: +-15 deg crosshair, measured dot vs commanded ring. DOM/canvas only.
-import { fitCanvas, cssSize, COLORS } from './canvasUtil.js';
+import { fitCanvas, cssSize, COLORS } from '../console/canvasUtil.js';
 import { GIMBAL_LIMIT_DEG, RAD2DEG } from './gncPackets.js';
 
 // cmd: {pitch,yaw,on} rad or null; meas: {pitch,yaw,valid} rad or null. Yaw is horizontal, pitch vertical (up positive).

@@ -1,5 +1,5 @@
 // Test-only big-endian packers for GNC telemetry packets and ground frames (docs/telemetry/gnc_packets.md).
-import { USER_LENGTH } from '../js/gnc/gncPackets.js';
+import { USER_LENGTH } from '../js/console/telemetry.generated.js';
 
 // Build a ground frame. user is a Uint8Array of the packet user data.
 export function packFrame({ runId = 1, groundTime = 0, apid, seq = 0, time = 0, user, magic = 'STLM', version = 1, ccsdsVersion = 0 }) {

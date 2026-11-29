@@ -1,7 +1,7 @@
 // 2D attitude indicator: two side silhouettes of the vehicle (seen from the south and from the
 // west) tilted by the estimated attitude. Tilt is shown exaggerated so a few degrees is visible.
 // DOM/canvas only; drawn only while its view is shown.
-import { fitCanvas, cssSize, COLORS } from './canvasUtil.js';
+import { fitCanvas, cssSize, COLORS } from '../console/canvasUtil.js';
 
 export const TILT_GAIN = 5; // drawn angle = gain * tilt, labeled on the canvas
 const EPS = 0.02; // [deg] below the pixel resolution of the drawing

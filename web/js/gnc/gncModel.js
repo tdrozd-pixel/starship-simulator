@@ -1,18 +1,34 @@
 // Display model for the GNC console: telemetry store in, strings and flags out. Pure module
 // (no DOM, no three) so the numbers on screen are unit tested. Time shown is onboard time from
 // telemetry; wall-clock values (staleness, link rate) are passed in and used only for link health.
-import { formatMet, signed } from '../hudModel.js';
-import { APID, APID_NAMES, MODE_NAMES, FIX_TYPE_NAMES, ENGINE_STATE_NAMES, POWER_ENGINE_LABELS, NUM_ENGINES, NUM_POWER_ENGINES, GIMBAL_LIMIT_DEG, rotationVectorDeg, tiltDeg, RAD2DEG } from './gncPackets.js';
+import { formatMet } from '../console/headerModel.js';
+import { fmt, fmtSigned, signed } from '../console/paramFormat.js';
+import { limitLevel } from '../console/dictionary.js';
+import { localLink } from '../console/groundModel.js';
+import { APID, APID_NAMES, MODE_NAMES, FIX_TYPE_NAMES, ENGINE_STATE_NAMES, POWER_ENGINE_LABELS, NUM_ENGINES, NUM_POWER_ENGINES, GIMBAL_LIMIT_DEG, rotationVectorDeg, tiltDeg, RAD2DEG, PACKET_DEFS } from './gncPackets.js';
+import { LIM } from './gncLimits.js';
 import { makeEnuFrame, geodeticToEnu, horizontalDistance, bearingDeg } from './geodesy.js';
 
-export const STALE_AFTER = 1.0; // [s] wall clock without a packet of an APID
-export const STALE_AFTER_SLOW = 2.5; // [s] for the 1 Hz packets (mission config, catch config)
 export const MODE_COLORS = ['#667788', '#f08030', '#35a7ff', '#4ccf6a', '#b080ff', '#f0d030', '#2fc9b0',
   '#35d7c0', '#ffa63a', '#ff7a5a', '#8fe05a']; // catch: approach, hold, final, caught
 const DASH = '--';
 
-export function fmt(v, dp) { return Number.isFinite(v) ? v.toFixed(dp) : DASH; }
-export function fmtSigned(v, dp) { return Number.isFinite(v) ? signed(v, dp) : DASH; }
+export { fmt, fmtSigned };
+
+// ---- Staleness ----
+// The ground service decides what is stale (hello.stale, link messages). This is the fallback for
+// when it is silent, by the rule of docs/protocol/ground_service.md (PLACEHOLDER numbers there):
+// max(1.0 s, 2.5 x the nominal packet period).
+const PERIOD = new Map(PACKET_DEFS.map((p) => [p.apid, p.periodSec]));
+export function fallbackStaleAfter(apid) { return Math.max(1.0, 2.5 * (PERIOD.get(Number(apid)) || 0)); } // [s]
+// Configuration of groundModel.view(store, wallNow, cfg) for this console; ground supplies hello.stale.
+export function localLinkConfig(ground) {
+  return {
+    apids: Object.keys(APID_NAMES).map(Number),
+    staleAfter: (apid) => (ground ? ground.staleAfterFor(apid, fallbackStaleAfter(apid)) : fallbackStaleAfter(apid)),
+  };
+}
+const LOCAL_CFG = localLinkConfig(null);
 
 // Latitude "26.0000000 N", longitude "97.1500000 W" from radians.
 export function formatLatitude(rad) {
@@ -61,28 +77,26 @@ export function attitudeErrorMagDeg(err) {
 }
 
 // ---- Navigation health ----
-// PLACEHOLDER thresholds for the data-stale lamps. TODO(phase 10, item 48): replace with limits from
-// the limit system (dictionary limits), per sensor.
-export const NAV_STALE_AMBER_S = 1; // [s] age of the last accepted update: amber above
-export const NAV_STALE_RED_S = 3; // [s] red above
-export const NO_UPDATE_AGE = -1; // dictionary: age -1 means no accepted update yet
-
-// Age of the last accepted measurement update [s] -> {text, amber, red}. -1 (or non-finite) is
-// "NONE YET" and raises no lamp (the filter has not started, e.g. on the pad).
-export function updateAgeState(age) {
-  if (!Number.isFinite(age) || age < 0) return { text: Number.isFinite(age) ? 'NONE YET' : DASH, amber: false, red: false };
-  return { text: age.toFixed(2), amber: age > NAV_STALE_AMBER_S, red: age > NAV_STALE_RED_S };
+// Age of the last accepted measurement update [s] -> {text, amber, red} against a dictionary limit. A
+// value in the limit's ignore list (-1 = no accepted update yet) or a non-finite one raises no lamp.
+export function updateAgeState(age, limit = LIM.gnssAge) {
+  if (!Number.isFinite(age) || limit.ignore.includes(age)) return { text: Number.isFinite(age) ? 'NONE YET' : DASH, amber: false, red: false };
+  const level = limitLevel(limit, age);
+  return { text: age.toFixed(2), amber: level >= 1, red: level >= 2 };
 }
 
 // ---- Actuator margins ----
-export const GIMBAL_WARN_FRACTION = 0.9; // lamp at >= 90 % of the gimbal limit
-export const GIMBAL_LIMIT_FRACTION = 0.99; // "at the limit" (the command is clamped to the limit)
-export const THROTTLE_MAX_FRACTION = 0.995; // dictionary carries no min/max: flag a command at 100 %
+// Level of one gimbal position {pitch, yaw} [rad] against the per-axis dictionary limits (as the
+// ground service alarms check them; not the vector magnitude shown as percent).
+export function gimbalLevel(g) {
+  return g ? Math.max(limitLevel(LIM.gimbalPitch, g.pitch), limitLevel(LIM.gimbalYaw, g.yaw)) : 0;
+}
 
 // ---- Differential throttle ----
 // The flight software differentiates the sea-level (SL) throttles when the gimbals saturate. The
 // console flags it when the commanded SL throttles (guidance_control) of the engines that are on
-// differ by more than this. PLACEHOLDER threshold. TODO(phase 10, item 48): limit system.
+// differ by more than this. PLACEHOLDER threshold: a console lamp only, the dictionary has no limits on
+// derived quantities. TODO(phase 10, item 48): derived-parameter alarms.
 export const DIFF_THROTTLE_THRESHOLD_PP = 2; // [percentage points] max minus min commanded SL throttle
 
 // engines: guidance_control.engines (on, throttle fraction). Fills out.dev[i] = deviation of
@@ -126,10 +140,11 @@ export function rvacSummary(eng) {
 // One engine. cmd: {on, throttle, pitch, yaw} (rad, fraction); meas: {valid, pitch, yaw} (rad).
 // Deflection magnitude is the vector length of pitch and yaw as a percent of the gimbal limit
 // (GIMBAL_LIMIT_DEG from the dictionary constants). Returns percent values (NaN when absent) and flags.
+// warn / atLimit: an axis of the commanded or measured gimbal is outside the dictionary yellow / red
+// limit. throttleMax: the guidance throttle command is outside its dictionary yellow limit.
 //
-// power (optional): engine_status record {on, command, throttle} of the same engine. When present the
-// throttle margin uses it: the 100 % flag follows the power setting command, and throttleActualPct
-// is the measured throttle (not the command). Without it the guidance command is used.
+// power (optional): engine_status record {throttle} of the same engine, for throttleActualPct (the
+// measured throttle, not the command).
 export function engineMargins(cmd, meas, limitDeg = GIMBAL_LIMIT_DEG, out = {}, power = null) {
   const cmdDeg = cmd ? Math.hypot(cmd.pitch, cmd.yaw) * RAD2DEG : NaN;
   const measDeg = meas ? Math.hypot(meas.pitch, meas.yaw) * RAD2DEG : NaN;
@@ -137,12 +152,11 @@ export function engineMargins(cmd, meas, limitDeg = GIMBAL_LIMIT_DEG, out = {}, 
   out.measPct = 100 * measDeg / limitDeg;
   out.errDeg = cmd && meas ? Math.hypot(cmd.pitch - meas.pitch, cmd.yaw - meas.yaw) * RAD2DEG : NaN; // cmd minus measured
   out.throttlePct = cmd ? cmd.throttle * 100 : NaN;
-  const atLeast = (f) => out.cmdPct >= 100 * f || out.measPct >= 100 * f; // false for NaN
-  out.warn = atLeast(GIMBAL_WARN_FRACTION);
-  out.atLimit = atLeast(GIMBAL_LIMIT_FRACTION);
+  const level = Math.max(gimbalLevel(cmd), gimbalLevel(meas));
+  out.warn = level >= 1;
+  out.atLimit = level >= 2;
   out.throttleActualPct = power ? power.throttle * 100 : NaN;
-  out.throttleMax = power ? !!(power.on && power.command >= THROTTLE_MAX_FRACTION)
-    : !!(cmd && cmd.on && cmd.throttle >= THROTTLE_MAX_FRACTION);
+  out.throttleMax = !!(cmd && cmd.on && limitLevel(LIM.throttle, cmd.throttle) >= 1);
   out.invalid = !!(meas && !meas.valid); // gimbal position sensor invalid: engine out or sensor failure
   return out;
 }
@@ -214,8 +228,9 @@ function lampsNavHealth(lamps, gu, au) {
   lamps.altStaleAmber = !!(au && au.amber); lamps.altStaleRed = !!(au && au.red);
 }
 
-// link: {fps} computed by the page from wall time. wallNow: wall-clock seconds.
-export function buildModel(store, wallNow, link, navOverride = null) {
+// wallNow: wall-clock seconds. linkView: groundModel.view(...).link, or null to compute staleness from
+// the store alone.
+export function buildModel(store, wallNow, linkView = null, navOverride = null) {
   const fsw = store.latest[APID.FSW];
   const cfg = store.latest[APID.CONFIG];
   const nav = navOverride || store.latest[APID.NAV];
@@ -227,15 +242,12 @@ export function buildModel(store, wallNow, link, navOverride = null) {
   t.met = have ? formatMet(store.met) : 'T+--:--.-';
   t.mode = fsw ? modeName(fsw.mode) : DASH;
   t.run = store.runId === null ? '#-' : '#' + store.runId;
-  t.linkFps = fmt(link ? link.fps : NaN, 0);
-  t.linkLoss = have ? fmt(store.lossPercent(), 1) : DASH;
-  t.linkLat = Number.isFinite(store.latency) ? fmt(store.latency * 1000, 0) : DASH;
 
+  const view = linkView || localLink(store, wallNow, LOCAL_CFG);
   const stale = {};
   for (const [apid, name] of Object.entries(APID_NAMES)) {
-    const w = store.lastWall[apid];
-    if (w === undefined) stale[name] = 'none';
-    else stale[name] = wallNow - w > (Number(apid) === APID.CONFIG || Number(apid) === APID.CATCH_CONFIG ? STALE_AFTER_SLOW : STALE_AFTER) ? 'stale' : 'ok';
+    const a = view.apids[apid];
+    stale[name] = a ? a.state : 'none';
   }
 
   // Navigation readouts.
@@ -286,7 +298,8 @@ export function buildModel(store, wallNow, link, navOverride = null) {
   t.attErrMag = gnc ? fmt(attitudeErrorMagDeg(gnc.attitudeError), 2) : DASH;
 
   // Navigation health (filter covariance, innovations, update ages) from the navigation packet.
-  const gu = nav ? updateAgeState(nav.gnssUpdateAge) : null, au = nav ? updateAgeState(nav.altimeterUpdateAge) : null;
+  const gu = nav ? updateAgeState(nav.gnssUpdateAge, LIM.gnssAge) : null;
+  const au = nav ? updateAgeState(nav.altimeterUpdateAge, LIM.altAge) : null;
   t.gnssUpdAge = gu ? gu.text : DASH;
   t.altUpdAge = au ? au.text : DASH;
   t.gnssInnovMag = nav ? fmt(Math.hypot(nav.gnssInnovationEast, nav.gnssInnovationNorth), 2) : DASH;
@@ -381,7 +394,7 @@ export function buildModel(store, wallNow, link, navOverride = null) {
   t.gnssChip = gnss ? t.gnssFix + '  ' + gnss.satellitesUsed + '/' + gnss.satellitesVisible + '  ' + (raw ? fmt(raw.dist, 1) : DASH) + ' m' : DASH;
 
   return {
-    text: t, lamps, stale, engines, raw, navDelta, frame, have, pred,
+    text: t, lamps, stale, linkView: view, engines, raw, navDelta, frame, have, pred,
     att,
     modeValue: fsw ? fsw.mode : -1, fixValue: gnss ? gnss.fixType : -1,
     modeColor: fsw ? MODE_COLORS[fsw.mode] || '#667788' : '#445',

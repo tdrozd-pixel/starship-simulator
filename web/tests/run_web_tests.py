@@ -159,6 +159,7 @@ def main():
         gnc_checks.cross_check(page, fails)
         gnc_checks.smoke(browser, base, fails)
         gnc_checks.screens(browser, base, fails)
+        gnc_checks.alarms(browser, base, fails)
         gnc_checks.perf(browser, base, fails)
         browser.close()
     srv.shutdown()

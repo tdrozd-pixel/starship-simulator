@@ -3,6 +3,8 @@
 // which is handed to onData. An error whose reason mentions "version" is fatal (no reconnect).
 // o.protocol is the hello protocol version this client speaks (default 1).
 // acceptHello(msg) may return a reason string to reject a hello (fatal).
+// onMessage(msg) receives every other parsed JSON text message (ground service messages); it is
+// optional and clients that do not pass it ignore those messages.
 import { parseControl } from './protocol.js';
 
 export function createWsClient(o) {
@@ -57,6 +59,7 @@ export function createWsClient(o) {
           if (why) { fail(why); return; }
           cb('onHello')(m);
         } else if (m.type === 'run_started') cb('onRunStarted')(m);
+        else cb('onMessage')(m);
         return;
       }
       const r = o.decodeBinary(d);

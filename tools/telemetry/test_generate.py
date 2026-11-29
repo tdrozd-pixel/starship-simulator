@@ -270,8 +270,10 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("export const PARAMS = [", js)
         self.assertIn("export const LIMITS = [", js)
         self.assertEqual(js.count("{path: "), len(tables["params"]) + len(tables["limits"]))
-        # The console module is the gnc module plus the tables.
-        self.assertTrue(js.startswith(files[generate.OUTPUTS["js"]].rstrip("\n")))
+        # The console module also carries the decoders, and it is the only generated JavaScript.
+        self.assertIn("export function decodeNavigation(dv)", js)
+        self.assertEqual([p for p in files if p.endswith(".js")], [generate.OUTPUTS["console_js"]])
+        self.assertFalse(os.path.exists(os.path.join(generate.ROOT, "web", "js", "gnc", "gncPackets.generated.js")))
 
     def test_hash_is_independent_of_line_endings_and_comments(self):
         path = generate.DICTIONARY_PATH

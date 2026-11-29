@@ -10,9 +10,11 @@
 <script type="importmap">{ "imports": { "uplot": "../vendor/uplot/uPlot.esm.js" } }</script>
 </head>
 <body>
-<header id="bar">
-  <div class="pos">GNC</div>
-  <div class="met" data-k="met">T+--:--.-</div>
+<!-- The header (MET, link health, staleness, alarm banner, notice) is built by the console kit
+     (js/console/header.js) into #top; the templates below are the GNC items placed in its slots. -->
+<div id="top"></div>
+
+<template id="tpl-start">
   <div id="attitude-mini" title="Interpolated NAV attitude: pitch and roll">
     <canvas id="attitude-mini-canvas" aria-label="Pitch and roll attitude indicator"></canvas>
   </div>
@@ -20,24 +22,16 @@
     <span class="badge" id="mode-badge" data-k="mode">--</span>
     <div class="tl" title="Flight computer mode timeline (onboard time)"><canvas id="timeline"></canvas></div>
   </div>
+</template>
+<template id="tpl-center">
   <div class="pop-anchor">
     <button class="chip" id="regime-btn" aria-haspopup="true" aria-expanded="false" title="Flight regime (phase of flight)">PHASE <b id="regime-label">--</b> &#9662;</button>
     <div class="pop" id="regime-pop" hidden></div>
   </div>
   <button class="chip" id="follow-btn" aria-pressed="true" title="Follow the flight phase automatically">FOLLOW PHASE: ON</button>
-  <span id="notice" class="notice" role="status"></span>
-  <!-- TODO(phase 10, item 48): alarm and caution banner fed by the ground service limits. -->
-  <div id="alarm-slot" class="alarm-slot" aria-live="polite"></div>
-  <div class="link">
-    <span id="conn" class="badge amber">CONNECTING</span>
-    <span>LOSS <b data-k="linkLoss">--</b>%</span>
-    <span>LAT <b data-k="linkLat">--</b> ms</span>
-  </div>
+</template>
+<template id="tpl-end">
   <div class="chip" id="gnss-chip" title="GNSS fix, satellites used/visible, horizontal distance from pad center">GNSS <b data-k="gnssChip">--</b></div>
-  <div class="pop-anchor">
-    <button class="chip" id="stale-btn" aria-haspopup="true" aria-expanded="false" title="Packet staleness">TLM --</button>
-    <div class="pop" id="stale-pop" hidden></div>
-  </div>
   <div class="pop-anchor">
     <button class="chip" id="menu-btn" aria-haspopup="true" aria-expanded="false" aria-label="Menu">&#9776;</button>
     <div class="pop" id="menu" hidden>
@@ -56,7 +50,7 @@
       <div class="note">RUN <b data-k="run">#-</b></div>
     </div>
   </div>
-</header>
+</template>
 
 <nav id="tabs" role="tablist" aria-label="Console screens"></nav>
 <main id="screen-host"></main>

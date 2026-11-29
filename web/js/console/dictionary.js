@@ -3,7 +3,7 @@
 // The generated tables (telemetry.generated.js, from telemetry/dictionary.json) and the console's
 // derived-quantity registry are INJECTED, so this module imports nothing and runs under node.
 //
-// Injected `tables` (the exports of the generated module, shape as gncPackets.generated.js today):
+// Injected `tables` (the exports of telemetry.generated.js):
 //   PACKETS:  { [packetName]: { name, apid, fields: [Field] } }
 //   ENUMS:    { [enumName]: [{ value, name, label }] }
 //   RECORDS:  { [recordName]: { fields: [Field] } }
@@ -29,6 +29,27 @@ export function labelsByValue(list) {
   const a = [];
   for (const e of list) a[e.value] = e.label;
   return a;
+}
+
+// Alarm limit of a flat parameter path ("navigation.gnssUpdateAge",
+// "actuator_feedback.engines[1].pitch"), or null when the path has none. tables: PARAMS and LIMITS.
+export function limitFor(tables, path) {
+  const p = (tables.PARAMS || []).find((x) => x.path === path);
+  return p && p.limitIndex >= 0 ? tables.LIMITS[p.limitIndex] : null;
+}
+
+// Level of one value against a limit: 0 nominal, 1 caution (outside yellow), 2 warning (outside red).
+// The boundary rule is the ground service's (strictly outside; booleans and enums by state mask;
+// ignore values are nominal). This is the instantaneous value only: persistence, hysteresis and mode
+// gating belong to the ground service alarms.
+export function limitLevel(limit, value) {
+  if (!limit) return 0;
+  const v = Number(value);
+  if (Number.isNaN(v) || limit.ignore.includes(v)) return 0;
+  const outside = (lo, hi) => (lo !== null && v < lo) || (hi !== null && v > hi);
+  const hit = (mask) => mask !== 0 && v >= 0 && v <= 31 && ((mask >>> v) & 1) === 1;
+  if (outside(limit.redLo, limit.redHi) || hit(limit.redStates)) return 2;
+  return outside(limit.yellowLo, limit.yellowHi) || hit(limit.yellowStates) ? 1 : 0;
 }
 
 export function createDictionary(tables, options = {}) {
@@ -118,6 +139,7 @@ export function createDictionary(tables, options = {}) {
     apidByName: (short) => nameToApid[short],
     apids: () => Object.keys(apidNames).map(Number),
     enumLabels, enumLabel,
+    limitFor: (path) => limitFor(tables, path),
     parseParam, isValidParam: (path) => parseParam(path) !== null, resolveParam, decodePayload,
   };
 }

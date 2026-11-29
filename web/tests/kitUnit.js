@@ -1,7 +1,8 @@
 // Unit tests for the shared console kit (web/js/console/), pure modules plus load checks of the DOM
 // modules. Run from run_unit_node.mjs (node) or a browser harness. No DOM needed.
 import { decodeGroundFrame } from '../js/console/ccsds.js';
-import { createDictionary } from '../js/console/dictionary.js';
+import { createDictionary, limitFor, limitLevel } from '../js/console/dictionary.js';
+import { createGroundSession } from '../js/console/session.js';
 import * as TG from '../js/console/telemetry.generated.js';
 import { createTelemetryStore, sequenceGap } from '../js/console/telemetryStore.js';
 import { buildHistoryUrl, decodeFrames, createHistoryClient } from '../js/console/historyClient.js';
@@ -261,7 +262,9 @@ export async function runKitTests({ ok, approx, approxArr, test, testAsync }) {
       for (let t = 90; t < 105; t += 1) if (t >= from && t <= to) fs.push(frame({ runId: 6, apid, time: t, v: t }));
       return { ok: true, status: 200, arrayBuffer: async () => concat(fs) };
     };
-    const hc = createHistoryClient({ fetch: fetchFn, store: s, baseUrl: '', windowSec: 10, rank: { [APID_A]: ['a.v'] } });
+    const slept = [];
+    const sleep = async (ms) => { slept.push(ms); };
+    const hc = createHistoryClient({ fetch: fetchFn, store: s, baseUrl: '', windowSec: 10, rank: { [APID_A]: ['a.v'] }, sleep });
     const res = await hc.backfill();
     const ua = new URL(urls[0], 'http://x');
     ok(urls.length === 1 && ua.searchParams.get('run') === '6' && ua.searchParams.get('rank') === 'a.v', 'request per apid with run and rank');
@@ -295,6 +298,197 @@ export async function runKitTests({ ok, approx, approxArr, test, testAsync }) {
     s3.ingest(ground({ runId: 1, seq: 0, time: 0.0005, v: 0 }), 1);
     const hc4 = createHistoryClient({ fetch: async () => { throw new Error('should not fetch'); }, store: s3, apids: [APID_A] });
     ok((await hc4.backfill(1)).perApid[APID_A].error === 'empty window', 'nothing before the first live sample');
+  });
+
+  await testAsync('historyClient: 503 retried with backoff, then given up', async () => {
+    const s = mkStore(100);
+    s.ingest(ground({ runId: 1, seq: 0, time: 50, v: 0 }), 1);
+    s.ingest(ground({ runId: 1, apid: APID_B, seq: 0, time: 50, v: 0 }), 1);
+    const slept = [], urls = [];
+    const sleep = async (ms) => { slept.push(ms); };
+    let busy = 2;
+    const f = async (url) => {
+      urls.push(url);
+      if (busy-- > 0) return { ok: false, status: 503 };
+      return { ok: true, status: 200, arrayBuffer: async () => concat([frame({ runId: 1, time: 49, v: 49 })]) }; // fewer than asked
+    };
+    const r = await createHistoryClient({ fetch: f, store: s, apids: [APID_A], sleep, retryDelayMs: 100 }).backfill(1);
+    ok(urls.length === 3 && slept.join() === '100,200' && r.merged === 1, 'two retries then success: ' + slept.join());
+    urls.length = 0; slept.length = 0;
+    const r2 = await createHistoryClient({ fetch: async (u) => { urls.push(u); return { ok: false, status: 503 }; }, store: s, sleep, retries: 3 }).backfill(1);
+    ok(urls.length === 4 && r2.perApid[APID_A].status === 503 && r2.perApid[APID_B] === undefined, 'always busy: bounded, and the other APIDs are not tried');
+    // A stale backfill (reconnect or run change while fetching) never touches the store.
+    let live = true;
+    const s2 = mkStore(100);
+    s2.ingest(ground({ runId: 1, seq: 0, time: 50, v: 0 }), 1);
+    const r3 = await createHistoryClient({
+      fetch: async () => { live = false; return { ok: true, status: 200, arrayBuffer: async () => concat([frame({ runId: 1, time: 49, v: 49 })]) }; }, store: s2, apids: [APID_A],
+    }).backfill(1, { isCurrent: () => live });
+    ok(r3.abandoned && r3.merged === 0 && times(s2).join() === '50', 'abandoned');
+  });
+
+  await testAsync('historyClient: alarm events with paging and 503', async () => {
+    const urls = [];
+    const ev = (n) => ({ eventSeq: n, kind: 'raised', t: n, alarm: { id: n } });
+    let first = true;
+    const f = async (url) => {
+      urls.push(url);
+      if (first) { first = false; return { ok: false, status: 503 }; }
+      const since = Number(new URL(url, 'http://x').searchParams.get('since'));
+      const page = [];
+      for (let n = since + 1; n <= 1500 && page.length < 1000; n++) page.push(ev(n));
+      return { ok: true, status: 200, json: async () => ({ runId: 1, events: page, next: page.length ? page[page.length - 1].eventSeq : since }) };
+    };
+    const hc = createHistoryClient({ fetch: f, store: mkStore(), sleep: async () => {} });
+    const r = await hc.alarmEvents(1, 2);
+    ok(r.ok && r.events.length === 1498 && urls.length === 3 && urls[0].includes('/api/v1/alarms?run=1&since=2&limit=1000') && urls[2].includes('since=1002'), 'paged: ' + r.events.length + ' ' + urls.length);
+    const bad = await createHistoryClient({ fetch: async () => ({ ok: false, status: 404 }), store: mkStore() }).alarmEvents(9, 0);
+    ok(!bad.ok && bad.status === 404 && bad.events.length === 0, 'failure reported');
+  });
+
+  const AL = (id, state, severity = 'caution', extra = {}) => ({ id, key: 'k' + id, title: 'T' + id, severity, state, value: 1, unit: 'm', limit: '', raisedAt: 5, ...extra });
+  const alarmMsg = (eventSeq, alarm) => ({ type: 'alarm', eventSeq, kind: 'raised', t: eventSeq, alarm });
+  const ids = (g) => g.alarms.map((a) => a.id + ':' + a.state).sort().join(' ');
+
+  test('groundModel: lastEventSeq, run_started, older runs, gaps', () => {
+    const g = createGroundModel();
+    g.apply({ type: 'hello', ground: 1, runId: 1 }, 0);
+    ok(g.view(mkStore(), 0, { apids: [], staleAfter: () => 1 }).alarmsKnown === false, 'alarm state unknown before a state');
+    g.apply({ type: 'state', runId: 1, alarms: [AL(1, 'active_unack')], lastEventSeq: 7 }, 0);
+    ok(g.stateReceived && g.lastEventSeq === 7, 'state sets lastEventSeq');
+    ok(!g.apply(alarmMsg(7, AL(1, 'normal')), 0) && !g.apply(alarmMsg(3, AL(9, 'active_unack')), 0) && ids(g) === '1:active_unack', 'events already in the snapshot are ignored');
+    ok(g.apply(alarmMsg(8, AL(2, 'active_unack', 'warning', { value: null, apid: 0 })), 0) && g.takeGap() === null, 'next event applies without a gap');
+    // A new state replaces the table, including removing alarms it does not list.
+    g.apply({ type: 'state', runId: 1, alarms: [AL(3, 'active_ack')], lastEventSeq: 20 }, 0);
+    ok(ids(g) === '3:active_ack' && g.lastEventSeq === 20, 'state replaces');
+    // Gap: 22 arrives after 20.
+    g.apply(alarmMsg(22, AL(4, 'active_unack')), 0);
+    const gap = g.takeGap();
+    ok(gap && gap.runId === 1 && gap.since === 20 && g.takeGap() === null, 'gap reported once');
+    // HTTP events have no type. Event 21 raises alarm 5; a stale event of alarm 4 must not override seq 22.
+    const n = g.applyEvents(1, [{ eventSeq: 22, kind: 'raised', t: 22, alarm: AL(4, 'active_unack') }, { eventSeq: 21, kind: 'raised', t: 21, alarm: AL(5, 'rtn_unack') },
+      { eventSeq: 19, kind: 'cleared', t: 19, alarm: AL(3, 'normal') }]);
+    ok(n === 1 && ids(g) === '3:active_ack 4:active_unack 5:rtn_unack', 'filled: ' + ids(g));
+    g.apply(alarmMsg(25, AL(5, 'normal')), 0);
+    g.applyEvents(1, [{ eventSeq: 23, alarm: AL(5, 'active_unack') }, { eventSeq: 24, alarm: AL(3, 'normal') }]);
+    ok(ids(g) === '4:active_unack', 'a later removal is not undone by older events: ' + ids(g));
+    ok(g.applyEvents(2, [{ eventSeq: 99, alarm: AL(8, 'active_unack') }]) === 0, 'events of another run are ignored');
+    // Run change: run_started first; alarm messages are ignored until the new state (ids restart).
+    g.apply({ type: 'run_started', runId: 2, seed: 1 }, 0);
+    ok(g.alarms.length === 0 && !g.stateReceived && g.takeGap() === null, 'cleared on run_started');
+    ok(!g.apply(alarmMsg(26, AL(4, 'active_unack')), 0) && g.alarms.length === 0, 'late alarm of the old run ignored');
+    ok(!g.apply({ type: 'link', runId: 1, lossPercent: 50, apids: {} }, 0) && g.link === null && g.runId === 2, 'late link of the old run ignored');
+    ok(!g.apply({ type: 'state', runId: 1, alarms: [AL(4, 'active_unack')], lastEventSeq: 30 }, 0) && g.runId === 2, 'late state of the old run ignored');
+    g.apply({ type: 'state', runId: 2, met: null, groundTime: 0, alarms: [], link: { lossPercent: 0, apids: {} }, lastEventSeq: 0 }, 0);
+    ok(g.apply(alarmMsg(1, AL(1, 'active_unack')), 0) && g.takeGap() === null && ids(g) === '1:active_unack', 'new run numbering starts at 1');
+    // A restarted server counts runs from 1 again: hello resets.
+    g.apply({ type: 'hello', ground: 1, runId: 1 }, 0);
+    ok(g.runId === 1 && g.alarms.length === 0 && g.apply({ type: 'state', runId: 1, alarms: [], lastEventSeq: 0 }, 0), 'hello accepts a smaller run id');
+    // groundTime going backwards (silence extrapolation) changes nothing but the stored value.
+    g.apply({ type: 'link', runId: 1, met: 5, groundTime: 40, lossPercent: 0, apids: {} }, 1);
+    ok(g.apply({ type: 'link', runId: 1, met: 5.5, groundTime: 6, lossPercent: 1, apids: {} }, 2) && g.link.lossPercent === 1, 'non-monotonic groundTime accepted');
+  });
+
+  await testAsync('session: join, run change, reconnect and gap', async () => {
+    const store = mkStore(100);
+    const g = createGroundModel();
+    const log = [];
+    let fetches = 0;
+    const history = {
+      async backfill(run, { isCurrent }) {
+        fetches++;
+        log.push('backfill ' + run + ' first ' + store.firstTime(APID_A));
+        await null;
+        if (!isCurrent()) return { merged: 0, perApid: {}, abandoned: true };
+        const m = store.backfill([ground({ runId: run, time: store.firstTime(APID_A) - 1, v: 0 })]);
+        return { merged: m.merged, perApid: {} };
+      },
+      async alarmEvents(run, since) { log.push('events ' + run + ' ' + since); return { ok: true, events: [{ eventSeq: since + 1, alarm: AL(50, 'active_unack') }] }; },
+    };
+    const sess = createGroundSession({
+      store, ground: g, history, wall: () => 1, expectedDictionaryHash: 5,
+      onReset: () => log.push('reset'), onBackfilled: () => log.push('merged'), onNotice: (t) => log.push('notice ' + t.slice(0, 19)),
+    });
+    // Join: hello, value table, state.
+    sess.hello({ type: 'hello', ground: 1, runId: 3, dictionaryHash: 6 });
+    ok(log.join() === 'reset,notice DICTIONARY MISMATCH', 'hello clears and warns about the dictionary: ' + log.join());
+    sess.packet(ground({ runId: 3, seq: 9, time: 30, v: 1 }));
+    ok(fetches === 0, 'no backfill before the state');
+    sess.message({ type: 'state', runId: 3, alarms: [], lastEventSeq: 0 });
+    await sess.idle();
+    ok(fetches === 1 && times(store).join() === '29,30' && log.includes('merged'), 'backfill on the first state');
+    sess.message({ type: 'state', runId: 3, alarms: [], lastEventSeq: 0 });
+    await sess.idle();
+    ok(fetches === 1 && times(store).join() === '29,30', 'a later state neither fetches again nor clears data');
+    // Gap.
+    log.length = 0;
+    sess.message(alarmMsg(2, AL(2, 'active_unack')));
+    await sess.idle();
+    ok(log.join() === 'events 3 0' && g.alarms.length === 2, 'gap filled: ' + log.join() + ' ' + ids(g));
+    sess.message({ type: 'ack_rejected', alarmId: 2, reason: 'not_acknowledgeable' });
+    ok(log[log.length - 1] === 'notice ACK refused (alarm ', 'rejection shown');
+    // Run change: run_started, new frames, new state. Data cleared at run_started only.
+    log.length = 0;
+    sess.runStarted({ type: 'run_started', runId: 4, seed: 1 });
+    ok(log.join() === 'reset' && store.sampleCount(APID_A) === 0 && g.alarms.length === 0, 'cleared on run_started');
+    sess.packet(ground({ runId: 4, seq: 0, time: 0.1, v: 1 }));
+    sess.message({ type: 'state', runId: 4, alarms: [], lastEventSeq: 0 });
+    await sess.idle();
+    ok(times(store).length === 1 && fetches === 1, 'state keeps the new frames and needs no backfill');
+    // A packet of a new run without run_started also clears, once.
+    log.length = 0;
+    sess.packet(ground({ runId: 5, seq: 0, time: 0.2, v: 1 }));
+    ok(log.join() === 'reset' && g.runId === 5 && store.sampleCount(APID_A) === 1, 'run change seen on a packet');
+    // Reconnect (also a restarted server with the same run id and restarted sequence counts).
+    log.length = 0;
+    sess.hello({ type: 'hello', ground: 1, runId: 5, dictionaryHash: 5 });
+    ok(store.sampleCount(APID_A) === 0 && log.join() === 'reset', 'reconnect clears');
+    ok(sess.packet(ground({ runId: 5, seq: 0, time: 0.05, v: 2 })), 'a repeated sequence count is accepted after a reconnect');
+    sess.message({ type: 'state', runId: 5, alarms: [], lastEventSeq: 0 });
+    // A reconnect while the backfill is in flight abandons it.
+    sess.hello({ type: 'hello', ground: 1, runId: 5, dictionaryHash: 5 });
+    await sess.idle();
+    ok(store.sampleCount(APID_A) === 0, 'stale backfill dropped');
+    // No ground service: no backfill.
+    const before = fetches;
+    sess.hello({ type: 'hello', runId: 6 });
+    sess.packet(ground({ runId: 6, seq: 0, time: 3, v: 1 }));
+    sess.message({ type: 'state', runId: 6, alarms: [] });
+    ok(fetches === before, 'no history without a ground service');
+  });
+
+  test('dictionary limits', () => {
+    const age = limitFor(TG, 'navigation.gnssUpdateAge');
+    ok(age.yellowHi === 1 && age.redHi === 3 && limitFor(TG, 'navigation.altitude') === null && limitFor(TG, 'nope') === null, 'lookup');
+    ok(limitLevel(age, 1) === 0 && limitLevel(age, 1.01) === 1 && limitLevel(age, 3.01) === 2 && limitLevel(age, -1) === 0 && limitLevel(age, NaN) === 0 && limitLevel(null, 9) === 0, 'levels and ignore');
+    const prop = limitFor(TG, 'fsw_status.propellant');
+    ok(limitLevel(prop, 31000) === 0 && limitLevel(prop, 29999) === 1 && limitLevel(prop, 14999) === 2, 'low limits');
+    const fix = limitFor(TG, 'gnss.fixType');
+    ok(limitLevel(fix, 2) === 0 && limitLevel(fix, 1) === 1 && limitLevel(fix, 0) === 2, 'enum states');
+    ok(limitLevel(limitFor(TG, 'catch_status.flags.aborted'), true) === 2 && limitLevel(limitFor(TG, 'fsw_status.flags.navValid'), false) === 2, 'boolean states');
+    const d = createDictionary(TG);
+    ok(d.limitFor('navigation.gnssUpdateAge') === age, 'through the dictionary');
+  });
+
+  test('alarmModel: link.all first, null and boolean values, console describe', () => {
+    const list = [AL(1, 'active_unack', 'warning', { raisedAt: 1 }), AL(2, 'active_unack', 'warning', { key: 'link.all', title: 'All telemetry stale', raisedAt: 90, value: null, unit: '', apid: 0, limit: 'every received APID stale' })];
+    const o = orderAlarms(list);
+    ok(o[0].id === 2, 'an unacknowledged link.all leads even over older warnings');
+    ok(bannerModel(o).text === 'WARNING All telemetry stale [limit every received APID stale] +1 more', bannerModel(o).text);
+    ok(orderAlarms([list[0], { ...list[1], state: 'active_ack' }])[0].id === 1, 'once acknowledged it sorts normally');
+    ok(bannerModel([AL(3, 'active_unack', 'caution', { value: false, unit: '' })]).text === 'CAUTION T3 false', 'boolean value');
+    ok(bannerModel([AL(3, 'active_unack')], () => ({ title: 'Mine', value: '2 deg', limit: '' })).text === 'CAUTION Mine 2 deg', 'console text');
+    ok(bannerModel([AL(1, 'active_ack', 'warning'), AL(2, 'active_unack', 'caution')]).level === 'warning', 'worst severity colors the banner');
+  });
+
+  test('groundModel: header MET', () => {
+    const cfg = { apids: [APID_A], staleAfter: () => 1 };
+    const g = createGroundModel();
+    const s = mkStore();
+    ok(Number.isNaN(g.view(s, 0, cfg).met), 'no data');
+    s.ingest(ground({ seq: 0, time: 8, v: 1 }), 1);
+    g.apply({ type: 'link', runId: 1, met: 7.6, lossPercent: 0, apids: {} }, 1);
+    ok(g.view(s, 1.2, cfg).met === 8, 'newer packets win over the 2 Hz server value');
   });
 
   test('groundModel: state, alarm, link, ack_rejected', () => {
@@ -396,7 +590,7 @@ export async function runKitTests({ ok, approx, approxArr, test, testAsync }) {
   });
 
   await testAsync('DOM modules load under node stubs', async () => {
-    for (const name of ['widgets', 'header', 'charts', 'timeline', 'canvasUtil', 'perfMonitor']) {
+    for (const name of ['widgets', 'header', 'charts', 'timeline', 'canvasUtil', 'perfMonitor', 'session']) {
       const mod = await import('../js/console/' + name + '.js');
       ok(Object.keys(mod).length > 0, name + ' exports');
     }

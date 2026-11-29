@@ -12,6 +12,9 @@ import { decodeGroundFrame, GROUND_HEADER_SIZE } from './ccsds.js';
 export const DEFAULT_POINTS = 1500; // server default; hard max 4000
 export const MAX_POINTS = 4000;
 export const DEFAULT_EPSILON = 0.001; // [s] gap kept between history and the first live sample
+export const DEFAULT_RETRIES = 4; // retries of a request answered 503 (server busy)
+export const DEFAULT_RETRY_DELAY_MS = 250; // first backoff, doubled on every retry
+export const ALARM_PAGE_LIMIT = 1000; // server maximum for /api/v1/alarms
 
 // Request URL. params: {run, apid, from, to, points, rank: [path...]}. Times [s] with microsecond
 // resolution; `rank` is repeated once per path (the server picks the dominant normalized series).
@@ -47,6 +50,7 @@ export function decodeFrames(buf) {
 // opts: {fetch, store, baseUrl = '', points, windowSec = 600, epsilon, rank: {apid: [paths]}, apids}
 //   fetch(url) -> Promise<{ok, status, arrayBuffer(), json?(), headers?}>   (window.fetch fits)
 //   apids defaults to every APID with a store group (the ones that have chart history).
+//   retries, retryDelayMs, sleep(ms) -> Promise: backoff on 503.
 export function createHistoryClient(opts) {
   const doFetch = opts.fetch;
   const store = opts.store;
@@ -56,15 +60,28 @@ export function createHistoryClient(opts) {
   const epsilon = opts.epsilon === undefined ? DEFAULT_EPSILON : opts.epsilon;
   const rank = opts.rank || {};
   const apidList = () => opts.apids || [...new Set(Object.values(store.paramApid))];
+  const retries = opts.retries === undefined ? DEFAULT_RETRIES : opts.retries;
+  const retryDelay = opts.retryDelayMs === undefined ? DEFAULT_RETRY_DELAY_MS : opts.retryDelayMs;
+  const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+
+  // GET with backoff while the server answers 503 (busy).
+  async function request(url) {
+    let res = await doFetch(url);
+    for (let i = 0; i < retries && res.status === 503; i++) {
+      await sleep(retryDelay * 2 ** i);
+      res = await doFetch(url);
+    }
+    return res;
+  }
 
   // One APID: returns {ok, status, frames, errors, url} (frames empty on failure).
   async function fetchApid(run, apid, from, to) {
     const ranked = rank[apid] || [];
     let url = buildHistoryUrl(base, { run, apid, from, to, points, rank: ranked });
-    let res = await doFetch(url);
+    let res = await request(url);
     if (res.status === 409 && ranked.length) { // dictionary hash mismatch: ranking refused, stride still served
       url = buildHistoryUrl(base, { run, apid, from, to, points });
-      res = await doFetch(url);
+      res = await request(url);
     }
     if (!res.ok) return { ok: false, status: res.status, frames: [], errors: 0, url };
     const { frames, errors } = decodeFrames(await res.arrayBuffer());
@@ -72,10 +89,13 @@ export function createHistoryClient(opts) {
   }
 
   // Backfill every APID that already has live samples. Never throws: failures are reported per APID.
-  // Returns {merged, perApid: {apid: {requested, received, merged, error?}}}.
-  async function backfill(run = store.runId) {
-    const out = { merged: 0, perApid: {} };
+  // isCurrent() turning false (reconnect, run change) abandons the backfill before it touches the store.
+  // A request still busy after all retries (for example no archive) ends the whole backfill.
+  // Returns {merged, perApid: {apid: {requested, received, merged, error?, status?}}, abandoned}.
+  async function backfill(run = store.runId, { isCurrent = () => true } = {}) {
+    const out = { merged: 0, perApid: {}, abandoned: false };
     for (const apid of apidList()) {
+      if (!isCurrent()) { out.abandoned = true; break; }
       const first = store.firstTime(apid);
       if (!Number.isFinite(first)) { out.perApid[apid] = { requested: false, error: 'no live samples yet' }; continue; }
       const to = first - epsilon;
@@ -83,7 +103,12 @@ export function createHistoryClient(opts) {
       if (to <= from) { out.perApid[apid] = { requested: false, error: 'empty window' }; continue; }
       try {
         const r = await fetchApid(run, apid, from, to);
-        if (!r.ok) { out.perApid[apid] = { requested: true, received: 0, merged: 0, error: 'HTTP ' + r.status }; continue; }
+        if (!isCurrent()) { out.abandoned = true; break; }
+        if (!r.ok) {
+          out.perApid[apid] = { requested: true, received: 0, merged: 0, status: r.status, error: 'HTTP ' + r.status };
+          if (r.status === 503) break;
+          continue;
+        }
         const m = store.backfill(r.frames);
         const n = m.perApid[apid] || 0;
         out.perApid[apid] = { requested: true, received: r.frames.length, merged: n };
@@ -95,5 +120,25 @@ export function createHistoryClient(opts) {
     return out;
   }
 
-  return { fetchApid, backfill, buildUrl: (p) => buildHistoryUrl(base, p) };
+  // Alarm events of a run with eventSeq > since, following the paging. Never throws.
+  // Returns {ok, events, status?, error?}. The events have no "type" field.
+  async function alarmEvents(run, since = 0) {
+    const events = [];
+    let from = Math.max(0, since);
+    try {
+      for (;;) {
+        const res = await request(base + '/api/v1/alarms?run=' + Number(run) + '&since=' + from + '&limit=' + ALARM_PAGE_LIMIT);
+        if (!res.ok) return { ok: false, status: res.status, events };
+        const body = await res.json();
+        const page = Array.isArray(body.events) ? body.events : [];
+        events.push(...page);
+        if (page.length < ALARM_PAGE_LIMIT || !(body.next > from)) return { ok: true, events };
+        from = body.next;
+      }
+    } catch (e) {
+      return { ok: false, events, error: String(e && e.message || e) };
+    }
+  }
+
+  return { fetchApid, backfill, alarmEvents, buildUrl: (p) => buildHistoryUrl(base, p) };
 }

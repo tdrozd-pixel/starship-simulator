@@ -2,11 +2,10 @@
 
 Reads telemetry/dictionary.json and writes, deterministically:
   flight_sw/include/fsw/TelemetryPackets.hpp   packet structs and big-endian encoders (C++)
-  web/js/gnc/gncPackets.generated.js           packet metadata and decoders (ES module)
   docs/telemetry/gnc_packets.md                the human-readable dictionary, with the alarm limits table
   sim_server/include/sim/server/ground/TelemetryTables.generated.hpp
                                                flat ParamDef/LimitDef/PacketDef tables for the ground service (C++)
-  web/js/console/telemetry.generated.js        the same content as the gnc file plus PARAMS and LIMITS
+  web/js/console/telemetry.generated.js        packet metadata and decoders plus PARAMS and LIMITS (ES module)
 
 Usage: python -I tools/telemetry/generate.py [--check]
   --check  generate in memory, compare with the files on disk, exit 1 if any differ.
@@ -24,7 +23,6 @@ DICTIONARY_PATH = os.path.join(ROOT, "telemetry", "dictionary.json")
 TEMPLATE_PATH = os.path.join(ROOT, "tools", "telemetry", "gnc_packets.md.tmpl")
 OUTPUTS = {
     "cpp": os.path.join(ROOT, "flight_sw", "include", "fsw", "TelemetryPackets.hpp"),
-    "js": os.path.join(ROOT, "web", "js", "gnc", "gncPackets.generated.js"),
     "md": os.path.join(ROOT, "docs", "telemetry", "gnc_packets.md"),
     "tables": os.path.join(ROOT, "sim_server", "include", "sim", "server", "ground", "TelemetryTables.generated.hpp"),
     "console_js": os.path.join(ROOT, "web", "js", "console", "telemetry.generated.js"),
@@ -937,7 +935,7 @@ def _meta_field(f):
     return m
 
 
-def generate_js(d, lay, tables=None):
+def generate_js(d, lay, tables):
     meta_packets = {}
     for p in lay["packets"]:
         entry = {"name": p["name"], "title": p["title"], "apid": p["apid"],
@@ -986,11 +984,10 @@ def generate_js(d, lay, tables=None):
     for p in lay["packets"]:
         a(f"  {hex_apid(p['apid'])}: {p['userDataLength']},")
     a("};")
-    if tables is not None:
-        a("")
-        a(f"export const DICTIONARY_HASH = 0x{dictionary_hash(d):08X};  // FNV-1a 32 of the canonical dictionary JSON")
-        a("")
-        L.append(generate_tables_js(tables).rstrip("\n"))
+    a("")
+    a(f"export const DICTIONARY_HASH = 0x{dictionary_hash(d):08X};  // FNV-1a 32 of the canonical dictionary JSON")
+    a("")
+    L.append(generate_tables_js(tables).rstrip("\n"))
     return "\n".join(L) + "\n"
 
 
@@ -1093,7 +1090,6 @@ def generate_all(d=None):
     tables = build_tables(d, lay)
     return {
         OUTPUTS["cpp"]: generate_cpp(d, lay),
-        OUTPUTS["js"]: generate_js(d, lay),
         OUTPUTS["md"]: generate_md(d, lay, tables),
         OUTPUTS["tables"]: generate_tables_cpp(d, tables),
         OUTPUTS["console_js"]: generate_js(d, lay, tables),

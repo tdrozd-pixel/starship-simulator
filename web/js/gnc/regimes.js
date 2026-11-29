@@ -1,8 +1,8 @@
 // Flight regimes and console screens of the GNC position, as data. Pure module (no DOM).
 //
 // A regime is a phase of flight (prelaunch, ascent, ...) with an ordered list of screens. A screen
-// is a declarative spec: rows of widgets (see widgets.js for the renderers). Widgets bind to
-// telemetry parameters by dictionary path (paramFormat.js), so adding a screen or a regime is a
+// is a declarative spec: rows of widgets (renderers: console/widgets.js and, for GNC-only types,
+// gncWidgets.js). Widgets bind to telemetry parameters by dictionary path (gncDictionary.js), so adding a screen or a regime is a
 // data change in this file; a unit test checks that every referenced parameter exists in the
 // telemetry dictionary. Screen ids are shared across regimes ("nav", "gnc", ...), so paging to
 // another regime can keep the same kind of screen.
@@ -11,7 +11,12 @@
 // corridor (catch approach view), diagnostics, powerTable (six-engine power settings), note, stack (vertical group). A row is an array of widgets laid out side by side;
 // `w` is the relative column width (default 1).
 import { ENUMS, GIMBAL_LIMIT_DEG } from './gncPackets.js';
-import { NAV_STALE_AMBER_S, NAV_STALE_RED_S, DIFF_THROTTLE_THRESHOLD_PP } from './gncModel.js';
+import { DIFF_THROTTLE_THRESHOLD_PP } from './gncModel.js';
+import { LIM } from './gncLimits.js';
+
+const D = 180 / Math.PI;
+const GIMBAL_YELLOW = (LIM.gimbalPitch.yellowHi * D).toFixed(1), GIMBAL_RED = (LIM.gimbalPitch.redHi * D).toFixed(1); // [deg]
+const THROTTLE_YELLOW = (LIM.throttle.yellowHi * 100).toFixed(1); // [%]
 
 // Series colors (same meaning on every screen: cyan estimate, magenta setpoint or command, dashed
 // for command or setpoint, green/amber/red for axes or engines).
@@ -134,10 +139,10 @@ const NAV_HEALTH = {
         row('GNSS', [ro('', 'derived.gnssUpdAge')]),
         row('ALTIMETER', [ro('', 'derived.altUpdAge')]),
       ] },
-      { type: 'lamps', title: 'Data staleness (placeholder thresholds)', items: [
-        ro('GNSS STALE > ' + NAV_STALE_AMBER_S + ' s', 'derived.gnssStaleAmber', { tone: 'amber' }), ro('GNSS STALE > ' + NAV_STALE_RED_S + ' s', 'derived.gnssStaleRed', { tone: 'red' }),
-        ro('ALTIMETER STALE > ' + NAV_STALE_AMBER_S + ' s', 'derived.altStaleAmber', { tone: 'amber' }), ro('ALTIMETER STALE > ' + NAV_STALE_RED_S + ' s', 'derived.altStaleRed', { tone: 'red' })] },
-      { type: 'note', text: 'Sigmas are the horizontal Kalman covariance diagonals (0 until the filter starts); age NONE YET means no accepted update. The vertical estimate is a complementary filter with no covariance, and no measurement gating exists, so no rejected-measurement count is shown. Stale thresholds are placeholders. TODO(phase 10, item 48): limit system.' },
+      { type: 'lamps', title: 'Update age (dictionary limits)', items: [
+        ro('GNSS AGE > ' + LIM.gnssAge.yellowHi + ' s', 'derived.gnssStaleAmber', { tone: 'amber' }), ro('GNSS AGE > ' + LIM.gnssAge.redHi + ' s', 'derived.gnssStaleRed', { tone: 'red' }),
+        ro('ALTIMETER AGE > ' + LIM.altAge.yellowHi + ' s', 'derived.altStaleAmber', { tone: 'amber' }), ro('ALTIMETER AGE > ' + LIM.altAge.redHi + ' s', 'derived.altStaleRed', { tone: 'red' })] },
+      { type: 'note', text: 'Sigmas are the horizontal Kalman covariance diagonals (0 until the filter starts); age NONE YET means no accepted update. The vertical estimate is a complementary filter with no covariance, and no measurement gating exists, so no rejected-measurement count is shown. The lamps compare the newest value with the dictionary alarm limits (estimates); the alarms in the header add persistence, hysteresis and flight-mode gating.' },
     ] },
     { type: 'stack', w: 1.3, children: [C.sigpos, C.altinnov] },
     { type: 'stack', w: 1.3, children: [C.innov] },
@@ -178,8 +183,8 @@ const ACTUATORS = {
         row('THROTTLE ACTUAL, ENGINE FEEDBACK [%]', [0, 1, 2].map((i) => ro('', 'derived.thrAct[' + i + ']'))),
       ] },
       { type: 'stack', w: 1, children: [0, 1, 2].map((i) => ({ type: 'lamps', title: 'SL' + (i + 1) + ' flags', items: [
-        ro('GIMBAL >= 90%', 'derived.gimWarn[' + i + ']', { tone: 'amber' }), ro('GIMBAL AT LIMIT', 'derived.gimLimit[' + i + ']', { tone: 'red' }),
-        ro('THROTTLE CMD 100%', 'derived.thrMax[' + i + ']', { tone: 'amber' }),
+        ro('GIMBAL AXIS > ' + GIMBAL_YELLOW + ' deg', 'derived.gimWarn[' + i + ']', { tone: 'amber' }), ro('GIMBAL AXIS > ' + GIMBAL_RED + ' deg', 'derived.gimLimit[' + i + ']', { tone: 'red' }),
+        ro('THROTTLE CMD > ' + THROTTLE_YELLOW + '%', 'derived.thrMax[' + i + ']', { tone: 'amber' }),
         ro('ENGINE OUT / GIMBAL SENSOR INVALID', 'derived.engInvalid[' + i + ']', { tone: 'red' })] })) },
     ],
     [
@@ -190,7 +195,7 @@ const ACTUATORS = {
           row('SPREAD MAX-MIN [pp]', [ro('', 'derived.thrSpread')]),
         ] },
         { type: 'lamps', items: [ro('DIFF THROTTLE ACTIVE', 'derived.diffThrottle', { tone: 'amber' })] },
-        { type: 'note', text: 'Differential throttle: lamp when the commanded SL throttles differ by more than ' + DIFF_THROTTLE_THRESHOLD_PP + ' percentage points (placeholder threshold). TODO(phase 10, item 48): limit system.' },
+        { type: 'note', text: 'Differential throttle: lamp when the commanded SL throttles differ by more than ' + DIFF_THROTTLE_THRESHOLD_PP + ' percentage points (placeholder threshold, a console lamp only: no alarm).' },
       ] },
     ],
     [{ ...C.thr, w: 1 }, { ...C.engthr, w: 1 }, { ...C.thrdev, w: 1 }],
@@ -327,7 +332,7 @@ const CATCH = {
           row('PHASE', [ro('', 'catch_status.phase')]),
           row('ABORT REASON', [ro('', 'catch_status.abortReason')]),
           MODE_ROW,
-          row('ARMS (EXPECTED PER SEQUENCE, NOT MEASURED)', [ro('', 'catch_status.armsExpected')]),
+          row('ARMS (EXPECTED, NOT MEASURED)', [ro('', 'catch_status.armsExpected')]),
           row('LANDING MODE', [ro('', 'catch_config.landingMode')]),
         ] },
         { type: 'lamps', title: 'Go / no-go', items: [
