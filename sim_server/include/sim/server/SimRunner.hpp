@@ -7,6 +7,7 @@
 #include <mutex>
 #include <thread>
 
+#include "sim/server/GroundTypes.hpp"
 #include "sim/server/SnapshotRing.hpp"
 #include "sim/server/TelemetryRing.hpp"
 #include "sim/vehicle/HopScenario.hpp"
@@ -25,6 +26,9 @@ struct SimRunnerConfig {
     bool autostart = true;
     std::function<bool()> clientPresent;
     std::function<void()> onWaitingForClient;  // called once, the first time a run has to wait
+    // Called on the sim thread right after the run id increments, before the scenario is built. Must not
+    // block; it does not influence the sim (tests prove the downlink bytes are identical with and without).
+    std::function<void(const RunInfo&)> onRunStart;
 };
 
 // Owns the sim thread. Runs the hop paced, publishes snapshots into the ring

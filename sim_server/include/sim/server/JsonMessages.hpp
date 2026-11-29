@@ -39,9 +39,12 @@ struct HelloInfo {
 
 std::string makeHello(const HelloInfo& info);
 std::string makeRunStarted(uint32_t runId);
+// Telemetry stream variant carrying the master seed (docs/protocol/ground_service.md).
+std::string makeRunStarted(uint32_t runId, uint64_t seed);
 
 // Hello of the /ws/telemetry stream (docs/protocol/telemetry_stream.md).
-std::string makeTelemetryHello(uint32_t runId, double timeScale);
+// `extraFields` is spliced before the closing brace and must start with a comma (the ground service fields).
+std::string makeTelemetryHello(uint32_t runId, double timeScale, const std::string& extraFields = std::string());
 
 enum class ClientMsg { Unknown, Restart };
 

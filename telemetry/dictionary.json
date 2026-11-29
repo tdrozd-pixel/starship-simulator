@@ -7,8 +7,13 @@
     "Field types: u8 u16 u32 f32 f64, pad (count = number of zero bytes), record:<name> (see records).",
     "Field keys: name (camelCase, the key of the decoded console object), type, count (array length),",
     "unit, description, enum (name in enums), bits (flag names for a u8, lowest bit first),",
-    "boolean (a u8 that is 0 or 1; decoded as a boolean), limits ({\"yellow\":[lo,hi],\"red\":[lo,hi]}).",
-    "TODO(phase 10, item 48): fill in per-field limits; the alarm logic of the consoles will use them. None are defined yet."
+    "boolean (a u8 that is 0 or 1; decoded as a boolean), limits (alarm limits, see below).",
+    "limits (on a numeric, enum or boolean field, or on one entry of bits): yellow [lo, hi] and red [lo, hi] are the",
+    "nominal ranges (null = unbounded; outside yellow = caution, outside red = warning; red must contain yellow);",
+    "or states {yellow: [...], red: [...]} of enum names or booleans that raise the alarm; hysteresis (field units,",
+    "smaller than the yellow width); persistence (consecutive samples, 1 to 1000); modes (fsw mode enum names, or",
+    "{yellow: [...], red: [...]}; omitted = always); ignore (up to 2 sentinel values that are not evaluated);",
+    "source (REQUIRED, begins with 'estimate:' or names a public source). All numbers are placeholders unless sourced."
   ],
   "version": 1,
   "secondaryHeader": {
@@ -85,7 +90,7 @@
       "fields": [
         {"name": "on", "type": "u8", "boolean": true, "description": "engine commanded on"},
         {"name": "pad", "type": "pad", "count": 3},
-        {"name": "throttle", "type": "f32", "unit": "fraction", "description": "throttle command, fraction of rated flow"},
+        {"name": "throttle", "type": "f32", "unit": "fraction", "description": "throttle command, fraction of rated flow", "limits": {"yellow": [null, 0.995], "hysteresis": 0.01, "persistence": 50, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: saturation means control authority is exhausted; console THROTTLE_MAX_FRACTION; the 40% floor is from the public Wikipedia Raptor infobox"}},
         {"name": "pitch", "type": "f32", "unit": "rad", "description": "gimbal pitch command (about body x)"},
         {"name": "yaw", "type": "f32", "unit": "rad", "description": "gimbal yaw command (about body y)"}
       ]
@@ -95,8 +100,8 @@
       "description": "Per-engine power setting and measured state in the engine status packet (all six engines: sea-level 0 to 2, RVac 3 to 5).",
       "fields": [
         {"name": "on", "type": "u8", "boolean": true, "description": "engine commanded on"},
-        {"name": "state", "type": "u8", "enum": "engineState", "description": "engine controller state as reported by the engine (inhibited: commanded on but refused, e.g. RVac flow separation at high ambient pressure)"},
-        {"name": "valid", "type": "u8", "boolean": true, "description": "engine feedback reading is valid"},
+        {"name": "state", "type": "u8", "enum": "engineState", "description": "engine controller state as reported by the engine (inhibited: commanded on but refused, e.g. RVac flow separation at high ambient pressure)", "limits": {"states": {"yellow": ["Inhibited"]}, "persistence": 1, "source": "estimate: RVac flow-separation inhibit (12 kPa estimate, docs/vehicle_reference.md)"}},
+        {"name": "valid", "type": "u8", "boolean": true, "description": "engine feedback reading is valid", "limits": {"states": {"yellow": [false]}, "persistence": 10, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: sensor validity flag, persistence is an estimate"}},
         {"name": "pad", "type": "pad", "count": 1},
         {"name": "command", "type": "f32", "unit": "fraction", "description": "power setting command, fraction of rated flow (0 when commanded off)"},
         {"name": "throttle", "type": "f32", "unit": "fraction", "description": "actual throttle, measured by the engine feedback sensor (not the command)"}
@@ -106,10 +111,10 @@
       "title": "Engine gimbal feedback record",
       "description": "Per-engine measured gimbal position in the actuator feedback packet.",
       "fields": [
-        {"name": "valid", "type": "u8", "boolean": true, "description": "gimbal position sensor reading is valid"},
+        {"name": "valid", "type": "u8", "boolean": true, "description": "gimbal position sensor reading is valid", "limits": {"states": {"yellow": [false]}, "persistence": 10, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: sensor validity flag, persistence is an estimate"}},
         {"name": "pad", "type": "pad", "count": 3},
-        {"name": "pitch", "type": "f32", "unit": "rad", "description": "measured gimbal pitch"},
-        {"name": "yaw", "type": "f32", "unit": "rad", "description": "measured gimbal yaw"}
+        {"name": "pitch", "type": "f32", "unit": "rad", "description": "measured gimbal pitch", "limits": {"yellow": [-0.2356, 0.2356], "red": [-0.2592, 0.2592], "hysteresis": 0.005, "persistence": 10, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: 90% (yellow) and 99% (red) of the 15 deg gimbal limit (HopperParams.hpp gimbalLimit, itself an estimate); fractions as the console GIMBAL_WARN and GIMBAL_LIMIT; per axis, not vector magnitude"}},
+        {"name": "yaw", "type": "f32", "unit": "rad", "description": "measured gimbal yaw", "limits": {"yellow": [-0.2356, 0.2356], "red": [-0.2592, 0.2592], "hysteresis": 0.005, "persistence": 10, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: 90% (yellow) and 99% (red) of the 15 deg gimbal limit (HopperParams.hpp gimbalLimit, itself an estimate); fractions as the console GIMBAL_WARN and GIMBAL_LIMIT; per axis, not vector magnitude"}}
       ]
     }
   },
@@ -125,7 +130,7 @@
         {"name": "flags", "type": "u8", "description": "status flags",
          "bits": [
            {"name": "enginesOn", "description": "engines on"},
-           {"name": "navValid", "description": "horizontal nav valid"},
+           {"name": "navValid", "description": "horizontal nav valid", "limits": {"states": {"red": [false]}, "persistence": 10, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: horizontal nav validity flag, persistence is an estimate"}},
            {"name": "translating", "description": "translating to target"},
            {"name": "aligned", "description": "aligned over target"},
            {"name": "gnssReady", "description": "GNSS ready (fix count >= required)"}
@@ -133,7 +138,7 @@
         {"name": "gnssFixCount", "type": "u16", "description": "GNSS fixes received; saturates at 65535"},
         {"name": "cycleCount", "type": "u32", "description": "flight computer cycles since start"},
         {"name": "timeInMode", "type": "f32", "unit": "s", "description": "time in the current mode"},
-        {"name": "propellant", "type": "f32", "unit": "kg", "description": "propellant estimate"},
+        {"name": "propellant", "type": "f32", "unit": "kg", "description": "propellant estimate", "limits": {"yellow": [30000, null], "red": [15000, null], "hysteresis": 1000, "persistence": 10, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: derived, 3 sea-level engines at the 40% throttle floor burn 3 x 0.40 x 280 tf / 350 s = 960 kg/s (Isp and thrust from the repo performance card, HopperParams.hpp), so the yellow reserve is about 31 s and the red about 16 s; about 12% longer at 250 tf"}},
         {"name": "mass", "type": "f32", "unit": "kg", "description": "vehicle mass estimate"}
       ]
     },
@@ -160,7 +165,7 @@
       "description": "Estimates are the flight software's; \"measured\" values are the latest raw sensor readings.",
       "fields": [
         {"name": "attitude", "type": "f32", "count": 4, "description": "components w, x, y, z; estimated, body to local ENU"},
-        {"name": "angularRate", "type": "f32", "count": 3, "unit": "rad/s", "description": "components x, y, z; measured (IMU), body"},
+        {"name": "angularRate", "type": "f32", "count": 3, "unit": "rad/s", "description": "components x, y, z; measured (IMU), body", "limits": {"yellow": [-0.35, 0.35], "red": [-0.7, 0.7], "hysteresis": 0.03, "persistence": 10, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: about 20 and 40 deg/s"}},
         {"name": "specificForce", "type": "f32", "count": 3, "unit": "m/s^2", "description": "components x, y, z; measured (IMU), body"},
         {"name": "altitude", "type": "f32", "unit": "m", "description": "estimated, base above ground"},
         {"name": "verticalVelocity", "type": "f32", "unit": "m/s", "description": "estimated"},
@@ -173,15 +178,15 @@
         {"name": "velocityNorth", "type": "f32", "unit": "m/s", "description": "estimated"},
         {"name": "accelBiasEast", "type": "f32", "unit": "m/s^2", "description": "estimated apparent acceleration bias"},
         {"name": "accelBiasNorth", "type": "f32", "unit": "m/s^2", "description": "estimated apparent acceleration bias"},
-        {"name": "positionSigmaEast", "type": "f32", "unit": "m", "description": "1-sigma east position uncertainty, square root of the horizontal Kalman filter covariance diagonal; 0 until the filter starts"},
-        {"name": "positionSigmaNorth", "type": "f32", "unit": "m", "description": "1-sigma north position uncertainty, square root of the horizontal Kalman filter covariance diagonal; 0 until the filter starts"},
+        {"name": "positionSigmaEast", "type": "f32", "unit": "m", "description": "1-sigma east position uncertainty, square root of the horizontal Kalman filter covariance diagonal; 0 until the filter starts", "limits": {"yellow": [null, 0.3], "red": [null, 1.0], "hysteresis": 0.05, "persistence": 25, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: red is about the catch funnel at the seat (about 1.2 m, catch_status.lateralLimit)"}},
+        {"name": "positionSigmaNorth", "type": "f32", "unit": "m", "description": "1-sigma north position uncertainty, square root of the horizontal Kalman filter covariance diagonal; 0 until the filter starts", "limits": {"yellow": [null, 0.3], "red": [null, 1.0], "hysteresis": 0.05, "persistence": 25, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: red is about the catch funnel at the seat (about 1.2 m, catch_status.lateralLimit)"}},
         {"name": "velocitySigmaEast", "type": "f32", "unit": "m/s", "description": "1-sigma east velocity uncertainty, square root of the horizontal Kalman filter covariance diagonal; 0 until the filter starts"},
         {"name": "velocitySigmaNorth", "type": "f32", "unit": "m/s", "description": "1-sigma north velocity uncertainty, square root of the horizontal Kalman filter covariance diagonal; 0 until the filter starts"},
         {"name": "gnssInnovationEast", "type": "f32", "unit": "m", "description": "latest GNSS east position innovation: measurement (lever arm corrected with the attitude of its time of validity) minus the filter prediction at that same time of validity (the fix is applied there, then replayed to now)"},
         {"name": "gnssInnovationNorth", "type": "f32", "unit": "m", "description": "latest GNSS north position innovation: measurement (lever arm corrected with the attitude of its time of validity) minus the filter prediction at that same time of validity (the fix is applied there, then replayed to now)"},
         {"name": "altimeterInnovation", "type": "f32", "unit": "m", "description": "latest altimeter residual: tilt-compensated measured altitude minus estimated altitude before the correction. The vertical estimator is a fixed-gain complementary filter, so there is no vertical sigma"},
-        {"name": "gnssUpdateAge", "type": "f32", "unit": "s", "description": "time since the last accepted GNSS fix; -1 if none accepted yet. No measurement gating exists, so there is no rejected count"},
-        {"name": "altimeterUpdateAge", "type": "f32", "unit": "s", "description": "time since the last accepted altimeter reading; -1 if none accepted yet. No measurement gating exists, so there is no rejected count"}
+        {"name": "gnssUpdateAge", "type": "f32", "unit": "s", "description": "time since the last accepted GNSS fix; -1 if none accepted yet. No measurement gating exists, so there is no rejected count", "limits": {"yellow": [null, 1.0], "red": [null, 3.0], "hysteresis": 0.2, "persistence": 1, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "ignore": [-1], "source": "estimate: same values as the console gncModel.js NAV_STALE_AMBER and NAV_STALE_RED; GNSS runs at 10 Hz (Sensors.hpp)"}},
+        {"name": "altimeterUpdateAge", "type": "f32", "unit": "s", "description": "time since the last accepted altimeter reading; -1 if none accepted yet. No measurement gating exists, so there is no rejected count", "limits": {"yellow": [null, 1.0], "red": [null, 3.0], "hysteresis": 0.2, "persistence": 1, "modes": ["Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "ignore": [-1], "source": "estimate: as gnssUpdateAge; the radar altimeter runs at 50 Hz"}}
       ]
     },
     {
@@ -197,7 +202,7 @@
         {"name": "northSetpoint", "type": "f32", "unit": "m", "description": "horizontal target, target frame"},
         {"name": "eastAccelCommand", "type": "f32", "unit": "m/s^2", "description": "commanded east acceleration"},
         {"name": "northAccelCommand", "type": "f32", "unit": "m/s^2", "description": "commanded north acceleration"},
-        {"name": "attitudeError", "type": "f32", "count": 3, "unit": "rad", "description": "components x, y, z; body"},
+        {"name": "attitudeError", "type": "f32", "count": 3, "unit": "rad", "description": "components x, y, z; body", "limits": {"yellow": [-0.0873, 0.0873], "red": [-0.1745, 0.1745], "hysteresis": 0.01, "persistence": 10, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: 5 deg and 10 deg (the catch window tilt is 3 deg, TowerParams.hpp)"}},
         {"name": "engines", "type": "record:gnc_engine", "count": 3, "description": "per engine command"}
       ]
     },
@@ -228,8 +233,8 @@
       "rate": {"kind": "onNewGnssFix", "nominalHz": 10},
       "description": "The latest receiver solution as the flight computer received it.",
       "fields": [
-        {"name": "fixType", "type": "u8", "enum": "gnssFixType", "description": "fix type (`fsw::GnssFixType`)"},
-        {"name": "satellitesUsed", "type": "u8", "description": "satellites in the solution"},
+        {"name": "fixType", "type": "u8", "enum": "gnssFixType", "description": "fix type (`fsw::GnssFixType`)", "limits": {"states": {"yellow": ["Standalone"], "red": ["None"]}, "persistence": 5, "modes": {"yellow": ["CatchApproach", "CatchHold", "CatchFinal"], "red": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"]}, "source": "estimate: the catch needs an RTK fixed solution (catch_status.flags.rtkOk); standalone is a caution in the catch modes, no fix a warning in the flight modes"}},
+        {"name": "satellitesUsed", "type": "u8", "description": "satellites in the solution", "limits": {"yellow": [6, null], "red": [4, null], "hysteresis": 0, "persistence": 10, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: 4 is the minimum for a 3-D fix plus receiver clock (GNSS fundamentals); 6 is an estimated margin"}},
         {"name": "satellitesVisible", "type": "u8", "description": "satellites visible"},
         {"name": "pad", "type": "pad", "count": 1},
         {"name": "fixTime", "type": "f64", "unit": "s", "description": "time of validity, flight computer time"},
@@ -237,8 +242,8 @@
         {"name": "longitude", "type": "f64", "unit": "rad", "description": "east positive"},
         {"name": "height", "type": "f64", "unit": "m", "description": "ellipsoidal"},
         {"name": "velocity", "type": "f32", "count": 3, "unit": "m/s", "description": "east, north, up at the antenna"},
-        {"name": "horizontalSigma", "type": "f32", "unit": "m", "description": "receiver-reported 1 sigma"},
-        {"name": "verticalSigma", "type": "f32", "unit": "m", "description": "receiver-reported 1 sigma"}
+        {"name": "horizontalSigma", "type": "f32", "unit": "m", "description": "receiver-reported 1 sigma", "limits": {"yellow": [null, 0.5], "red": [null, 2.0], "hysteresis": 0.05, "persistence": 5, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: sim presets RTK 0.015 m and standalone 1.5 m (Sensors.hpp); public class reference u-blox ZED-F9P datasheet (RTK 0.01 m + 1 ppm CEP, PVT 1.5 m CEP), a receiver datasheet, not Starship data"}},
+        {"name": "verticalSigma", "type": "f32", "unit": "m", "description": "receiver-reported 1 sigma", "limits": {"yellow": [null, 1.0], "red": [null, 4.0], "hysteresis": 0.1, "persistence": 5, "modes": ["Ascent", "Descent", "FinalDescent", "CatchApproach", "CatchHold", "CatchFinal"], "source": "estimate: sim presets 0.03 m and 3.0 m (Sensors.hpp)"}}
       ]
     },
     {
@@ -259,7 +264,7 @@
            {"name": "tiltOk", "description": "tilt and heading within their gates for this height"},
            {"name": "rtkOk", "description": "RTK fixed solution available"},
            {"name": "corridorOk", "description": "lateral error inside the funnel for this height"},
-           {"name": "aborted", "description": "catch aborted, flying the pad fallback"}
+           {"name": "aborted", "description": "catch aborted, flying the pad fallback", "limits": {"states": {"red": [true]}, "persistence": 1, "source": "estimate: the catch abort already flies the pad fallback (catch_status description); persistence 1 so it is never missed"}}
          ]},
         {"name": "alongRemaining", "type": "f32", "unit": "m", "description": "horizontal offset along the approach axis from the seat point; positive = short of the seat (the Ship descends over the seat, so this is near zero in a good run)"},
         {"name": "lateralError", "type": "f32", "unit": "m", "description": "lateral offset from the seat point; positive = +b side"},

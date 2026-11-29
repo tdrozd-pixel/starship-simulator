@@ -2,7 +2,7 @@
 
 # GNC telemetry dictionary, version 1
 
-The packets the flight computer downlinks for the GNC console. This dictionary is the single source of truth, in `telemetry/dictionary.json`. This document, the flight software packet code (`flight_sw/include/fsw/TelemetryPackets.hpp`) and the console decoders (`web/js/gnc/gncPackets.generated.js`) are generated from it by `tools/telemetry/generate.py`; edit the dictionary, not the generated files. It is the contract between `flight_sw` (which builds the packets), the comms model, `sim_server` (which forwards them unchanged) and the consoles (which decode them), and the basis of the ground segment's archive and limit checking.
+The packets the flight computer downlinks for the GNC console. This dictionary is the single source of truth, in `telemetry/dictionary.json`. This document, the flight software packet code (`flight_sw/include/fsw/TelemetryPackets.hpp`), the console decoders (`web/js/gnc/gncPackets.generated.js`, `web/js/console/telemetry.generated.js`), and the ground service tables (`sim_server/include/sim/server/ground/TelemetryTables.generated.hpp`) are generated from it by `tools/telemetry/generate.py`; edit the dictionary, not the generated files. It is the contract between `flight_sw` (which builds the packets), the comms model, `sim_server` (which forwards them unchanged) and the consoles (which decode them), and the basis of the ground segment's archive and limit checking.
 
 Everything here is something the vehicle knows: flight software state, its estimates, its commands and raw sensor readings. Never truth.
 
@@ -24,12 +24,14 @@ CCSDS Space Packet (CCSDS 133.0-B-2), telemetry, **big-endian** (network byte or
 
 ### Secondary header (6 bytes): CUC time code
 
+CCSDS unsegmented time code (CCSDS 301.0-B-4) with 4 coarse and 2 fine octets. The P-field is implicit by mission agreement (not transmitted), and the epoch is agency-defined: here the flight computer start.
+
 | Bytes | Field |
 |---|---|
 | 4 | coarse time: whole seconds of flight computer time (u32) |
 | 2 | fine time: fraction of a second in units of 1/65536 s (u16) |
 
-Flight computer time is `Hal::timeSec()`, seconds since the flight computer started (the sim start). Onboard time = coarse + fine / 65536.
+Flight computer time is `Hal::timeSec()`, seconds since the flight computer started (the sim start, the epoch). Onboard time = coarse + fine / 65536.
 
 ### User data
 
@@ -249,3 +251,29 @@ Not downlinked (they are configuration): engine i sits at azimuth `engineAzimuth
 | `rvacAzimuthStepDeg` | 120 | deg | Azimuth step between RVacs. | sim_vehicle/include/sim/vehicle/HopperParams.hpp (estimate) |
 | `rvacRadius` | 3.6 | m | RVac distance from the vehicle axis. | sim_vehicle/include/sim/vehicle/HopperParams.hpp (estimate) |
 | `gimbalLimitDeg` | 15 | deg | Gimbal deflection limit. | sim_vehicle/include/sim/vehicle/HopperParams.hpp (estimate) |
+
+## Alarm limits
+
+The ground service evaluates these on the downlinked values (a simplified ISA-18.2 lifecycle). Yellow (caution) and red (warning) ranges are the nominal band: a value outside the yellow range raises a caution, outside the red range a warning. State limits list the enum or boolean values that raise the alarm. Hysteresis is in field units. Persistence is the number of consecutive samples of the packet. Modes are the flight software modes in which the limit is evaluated. Every number is a placeholder estimate unless the source column names a public source; none is SpaceX data.
+
+| Parameter | Unit | Yellow (caution) | Red (warning) | Hysteresis | Persistence | Modes | Source |
+|---|---|---|---|---|---|---|---|
+| `fsw_status.flags.navValid` | state | none | false | n/a | 10 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: horizontal nav validity flag, persistence is an estimate |
+| `fsw_status.propellant` | kg | lo 30000 | lo 15000 | 1000 | 10 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: derived, 3 sea-level engines at the 40% throttle floor burn 3 x 0.40 x 280 tf / 350 s = 960 kg/s (Isp and thrust from the repo performance card, HopperParams.hpp), so the yellow reserve is about 31 s and the red about 16 s; about 12% longer at 250 tf |
+| `navigation.angularRate[0..2]` | rad/s | -0.35 to 0.35 | -0.7 to 0.7 | 0.03 | 10 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: about 20 and 40 deg/s |
+| `navigation.positionSigmaEast` | m | hi 0.3 | hi 1 | 0.05 | 25 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: red is about the catch funnel at the seat (about 1.2 m, catch_status.lateralLimit) |
+| `navigation.positionSigmaNorth` | m | hi 0.3 | hi 1 | 0.05 | 25 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: red is about the catch funnel at the seat (about 1.2 m, catch_status.lateralLimit) |
+| `navigation.gnssUpdateAge` | s | hi 1 (ignore -1) | hi 3 | 0.2 | 1 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: same values as the console gncModel.js NAV_STALE_AMBER and NAV_STALE_RED; GNSS runs at 10 Hz (Sensors.hpp) |
+| `navigation.altimeterUpdateAge` | s | hi 1 (ignore -1) | hi 3 | 0.2 | 1 | Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: as gnssUpdateAge; the radar altimeter runs at 50 Hz |
+| `guidance_control.attitudeError[0..2]` | rad | -0.0873 to 0.0873 | -0.1745 to 0.1745 | 0.01 | 10 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: 5 deg and 10 deg (the catch window tilt is 3 deg, TowerParams.hpp) |
+| `guidance_control.engines[i].throttle` | fraction | hi 0.995 | none | 0.01 | 50 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: saturation means control authority is exhausted; console THROTTLE_MAX_FRACTION; the 40% floor is from the public Wikipedia Raptor infobox |
+| `actuator_feedback.engines[i].valid` | state | false | none | n/a | 10 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: sensor validity flag, persistence is an estimate |
+| `actuator_feedback.engines[i].pitch` | rad | -0.2356 to 0.2356 | -0.2592 to 0.2592 | 0.005 | 10 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: 90% (yellow) and 99% (red) of the 15 deg gimbal limit (HopperParams.hpp gimbalLimit, itself an estimate); fractions as the console GIMBAL_WARN and GIMBAL_LIMIT; per axis, not vector magnitude |
+| `actuator_feedback.engines[i].yaw` | rad | -0.2356 to 0.2356 | -0.2592 to 0.2592 | 0.005 | 10 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: 90% (yellow) and 99% (red) of the 15 deg gimbal limit (HopperParams.hpp gimbalLimit, itself an estimate); fractions as the console GIMBAL_WARN and GIMBAL_LIMIT; per axis, not vector magnitude |
+| `engine_status.engines[i].state` | state | Inhibited | none | n/a | 1 | always | estimate: RVac flow-separation inhibit (12 kPa estimate, docs/vehicle_reference.md) |
+| `engine_status.engines[i].valid` | state | false | none | n/a | 10 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: sensor validity flag, persistence is an estimate |
+| `gnss.fixType` | state | Standalone | None | n/a | 5 | yellow: CatchApproach, CatchHold, CatchFinal; red: Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: the catch needs an RTK fixed solution (catch_status.flags.rtkOk); standalone is a caution in the catch modes, no fix a warning in the flight modes |
+| `gnss.satellitesUsed` |  | lo 6 | lo 4 | 0 | 10 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: 4 is the minimum for a 3-D fix plus receiver clock (GNSS fundamentals); 6 is an estimated margin |
+| `gnss.horizontalSigma` | m | hi 0.5 | hi 2 | 0.05 | 5 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: sim presets RTK 0.015 m and standalone 1.5 m (Sensors.hpp); public class reference u-blox ZED-F9P datasheet (RTK 0.01 m + 1 ppm CEP, PVT 1.5 m CEP), a receiver datasheet, not Starship data |
+| `gnss.verticalSigma` | m | hi 1 | hi 4 | 0.1 | 5 | Ascent, Descent, FinalDescent, CatchApproach, CatchHold, CatchFinal | estimate: sim presets 0.03 m and 3.0 m (Sensors.hpp) |
+| `catch_status.flags.aborted` | state | none | true | n/a | 1 | always | estimate: the catch abort already flies the pad fallback (catch_status description); persistence 1 so it is never missed |

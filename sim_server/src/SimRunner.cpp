@@ -87,7 +87,16 @@ void SimRunner::threadMain() {
                 break;
             }
             restart_ = false;
-            runId_.fetch_add(1);
+            const uint32_t newRunId = runId_.fetch_add(1) + 1;
+            if (config_.onRunStart) {
+                RunInfo info;
+                info.runId = newRunId;
+                info.seed = config_.hop.seed;
+                info.idealSensors = config_.hop.idealSensors;
+                info.landingMode = static_cast<uint8_t>(config_.hop.landing);
+                info.timeScale = config_.timeScale;
+                config_.onRunStart(info);
+            }
 
             vehicle::HopScenarioOptions options = config_.hop;
             options.snapshotSink = this;

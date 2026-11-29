@@ -15,7 +15,7 @@ add_executable(sim_tests
 target_include_directories(sim_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(sim_tests PRIVATE sim_vehicle)
 if(TARGET sim_server_core)
-    target_sources(sim_tests PRIVATE test_server.cpp)
+    target_sources(sim_tests PRIVATE test_server.cpp test_ground.cpp test_ground_service.cpp)
     target_link_libraries(sim_tests PRIVATE sim_server_core)
     target_compile_definitions(sim_tests PRIVATE SIM_HAVE_SERVER=1)
 endif()

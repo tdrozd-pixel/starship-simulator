@@ -141,6 +141,158 @@ class GeneratorTests(unittest.TestCase):
                     fmt += self._fmt(f)
             self.assertEqual(struct.calcsize(fmt), p["userDataLength"], p["name"])
 
+    # ---- limits, flat tables, hash -------------------------------------------------------------
+
+    def _field(self, d, packet, name):
+        pk = next(p for p in d["packets"] if p["name"] == packet)
+        return next(f for f in pk["fields"] if f["name"] == name)
+
+    def _with_limits(self, limits, packet="navigation", name="gnssUpdateAge"):
+        d = copy.deepcopy(self.d)
+        self._field(d, packet, name)["limits"] = limits
+        return d
+
+    def test_limits_valid_example_passes(self):
+        generate.validate(self._with_limits({"yellow": [None, 1.0], "red": [None, 3.0], "hysteresis": 0.2,
+                                             "persistence": 3, "modes": ["Ascent"], "ignore": [-1],
+                                             "source": "estimate: test"}))
+
+    def test_limits_require_source(self):
+        with self.assertRaisesRegex(generate.DictionaryError, "source is required"):
+            generate.validate(self._with_limits({"yellow": [None, 1.0]}))
+
+    def test_limits_red_must_contain_yellow(self):
+        for limits in ({"yellow": [None, 3.0], "red": [None, 1.0]},
+                       {"yellow": [-1.0, 1.0], "red": [-0.5, 2.0]},
+                       {"yellow": [None, 1.0], "red": [0.0, 3.0]}):
+            limits["source"] = "estimate: test"
+            with self.assertRaisesRegex(generate.DictionaryError, "red must contain"):
+                generate.validate(self._with_limits(limits))
+
+    def test_limits_hysteresis_smaller_than_yellow_width(self):
+        with self.assertRaisesRegex(generate.DictionaryError, "smaller than the yellow width"):
+            generate.validate(self._with_limits({"yellow": [-1.0, 1.0], "hysteresis": 2.0, "source": "estimate: test"}))
+
+    def test_limits_mode_names_must_exist(self):
+        with self.assertRaisesRegex(generate.DictionaryError, "unknown mode 'Warp'"):
+            generate.validate(self._with_limits({"yellow": [None, 1.0], "modes": ["Warp"], "source": "estimate: test"}))
+        with self.assertRaisesRegex(generate.DictionaryError, "unknown mode 'Warp'"):
+            generate.validate(self._with_limits({"yellow": [None, 1.0], "modes": {"red": ["Warp"]},
+                                                 "source": "estimate: test"}))
+
+    def test_limits_persistence_and_unknown_keys_and_states(self):
+        for limits, msg in (({"yellow": [None, 1.0], "persistence": 0, "source": "estimate: test"}, "persistence"),
+                            ({"yellow": [None, 1.0], "persistence": 1001, "source": "estimate: test"}, "persistence"),
+                            ({"yellow": [None, 1.0], "bogus": 1, "source": "estimate: test"}, "unknown limits keys"),
+                            ({"states": {"yellow": [True]}, "source": "estimate: test"}, "enum, boolean or bit")):
+            with self.assertRaisesRegex(generate.DictionaryError, msg):
+                generate.validate(self._with_limits(limits))
+        d = self._with_limits({"states": {"red": ["Nope"]}, "source": "estimate: test"}, "gnss", "fixType")
+        with self.assertRaisesRegex(generate.DictionaryError, "unknown enum value 'Nope'"):
+            generate.validate(d)
+
+    def test_limits_on_bits_need_source(self):
+        d = copy.deepcopy(self.d)
+        bit = next(b for b in self._field(d, "fsw_status", "flags")["bits"] if b["name"] == "navValid")
+        del bit["limits"]["source"]
+        with self.assertRaisesRegex(generate.DictionaryError, "source is required"):
+            generate.validate(d)
+
+    def test_every_shipped_limit_has_a_source_and_valid_prefix(self):
+        lay = generate.layout(self.d)
+        tables = generate.build_tables(self.d, lay)
+        self.assertGreater(len(tables["limits"]), 0)
+        for lim in tables["limits"]:
+            self.assertTrue(lim["source"].startswith("estimate:") or "http" in lim["source"], lim["path"])
+
+    def test_apid_0x7ff_is_rejected(self):
+        d = copy.deepcopy(self.d)
+        d["packets"][0]["apid"] = 0x7FF
+        with self.assertRaisesRegex(generate.DictionaryError, "reserved for idle"):
+            generate.validate(d)
+
+    def _reference_params(self):
+        """Independent walk of the dictionary: (path, apid, offset, size) for every scalar and flag."""
+        out = []
+
+        def walk(prefix, fields, base, apid):
+            off = base
+            for f in fields:
+                typ = f["type"]
+                n = f.get("count", 1)
+                if typ == "pad":
+                    off += f["count"]
+                    continue
+                if typ.startswith("record:"):
+                    rec = self.d["records"][typ[7:]]
+                    rsize = struct.calcsize(">" + "".join(self._fmt(x) for x in rec["fields"]))
+                    for k in range(n):
+                        walk(f"{prefix}{f['name']}[{k}].", rec["fields"], off + k * rsize, apid)
+                    off += rsize * n
+                    continue
+                size = struct.calcsize(">" + self._fmt(f)) // n
+                if "bits" in f:
+                    for b in f["bits"]:
+                        out.append((f"{prefix}{f['name']}.{b['name']}", apid, off))
+                else:
+                    for k in range(n):
+                        out.append((f"{prefix}{f['name']}" + (f"[{k}]" if "count" in f else ""), apid, off + k * size))
+                off += size * n
+
+        for p in self.d["packets"]:
+            walk(f"{p['name']}.", p["fields"], 0, p["apid"])
+        return out
+
+    def test_flat_tables_count_and_offsets_match_reference_packer(self):
+        lay = generate.layout(self.d)
+        tables = generate.build_tables(self.d, lay)
+        ref = self._reference_params()
+        self.assertEqual(len(tables["params"]), len(ref))
+        self.assertEqual(sum(k["paramCount"] for k in tables["packets"]), len(tables["params"]))
+        self.assertEqual([(q["path"], q["apid"], q["offset"]) for q in tables["params"]], ref)
+        for k in tables["packets"]:
+            chunk = tables["params"][k["firstParam"]:k["firstParam"] + k["paramCount"]]
+            self.assertTrue(all(q["apid"] == k["apid"] for q in chunk), k["name"])
+        # Every limit index is in range and every limit is used.
+        used = {q["limitIndex"] for q in tables["params"] if q["limitIndex"] >= 0}
+        self.assertEqual(used, set(range(len(tables["limits"]))))
+        self.assertEqual(len({q["path"] for q in tables["params"]}), len(tables["params"]))
+
+    def test_generated_header_counts_and_js_tables(self):
+        files = generate.generate_all()
+        lay = generate.layout(self.d)
+        tables = generate.build_tables(self.d, lay)
+        hpp = files[generate.OUTPUTS["tables"]]
+        self.assertIn(f"kParamCount = {len(tables['params'])};", hpp)
+        self.assertIn(f"kLimitCount = {len(tables['limits'])};", hpp)
+        self.assertIn(f"kDictionaryHash = 0x{generate.dictionary_hash(self.d):08X}U", hpp)
+        js = files[generate.OUTPUTS["console_js"]]
+        self.assertIn("export const PARAMS = [", js)
+        self.assertIn("export const LIMITS = [", js)
+        self.assertEqual(js.count("{path: "), len(tables["params"]) + len(tables["limits"]))
+        # The console module is the gnc module plus the tables.
+        self.assertTrue(js.startswith(files[generate.OUTPUTS["js"]].rstrip("\n")))
+
+    def test_hash_is_independent_of_line_endings_and_comments(self):
+        path = generate.DICTIONARY_PATH
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        import json
+        crlf = raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        self.assertEqual(generate.dictionary_hash(json.loads(crlf.decode("utf-8"))), generate.dictionary_hash(self.d))
+        d = copy.deepcopy(self.d)
+        d["_comment"] = ["changed"]
+        self.assertEqual(generate.dictionary_hash(d), generate.dictionary_hash(self.d))
+        d["version"] = 2
+        self.assertNotEqual(generate.dictionary_hash(d), generate.dictionary_hash(self.d))
+        self.assertEqual(generate.fnv1a32(b"a"), 0xE40C292C)  # published FNV-1a 32 test vector
+
+    def test_alarm_limits_table_has_source_column(self):
+        md = generate.generate_all()[generate.OUTPUTS["md"]]
+        self.assertIn("## Alarm limits", md)
+        self.assertIn("| Parameter | Unit | Yellow (caution) | Red (warning) | Hysteresis | Persistence | Modes | Source |", md)
+        self.assertIn("The P-field is implicit by mission agreement (not transmitted)", md)
+
     @staticmethod
     def _fmt(f):
         if f["type"] == "pad":

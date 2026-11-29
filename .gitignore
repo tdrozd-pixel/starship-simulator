@@ -3,6 +3,7 @@ build*/
 out/
 cmake-build-*/
 footage/
+archive/
 
 # IDEs
 .vs/

@@ -146,14 +146,20 @@ std::string makeRunStarted(uint32_t runId) {
     return "{\"type\":\"run_started\",\"runId\":" + std::to_string(runId) + "}";
 }
 
-std::string makeTelemetryHello(uint32_t runId, double timeScale) {
+std::string makeRunStarted(uint32_t runId, uint64_t seed) {
+    return "{\"type\":\"run_started\",\"runId\":" + std::to_string(runId) + ",\"seed\":" + std::to_string(seed) + "}";
+}
+
+std::string makeTelemetryHello(uint32_t runId, double timeScale, const std::string& extraFields) {
     std::string out = "{\"type\":\"hello\",\"stream\":\"telemetry\",\"protocol\":1,\"runId\":";
     out += std::to_string(runId);
     out += ",\"timeScale\":";
     out += number(timeScale);
     out += ",\"apids\":{\"fsw_status\":256,\"mission_config\":257,\"navigation\":272,"
            "\"guidance_control\":288,\"actuator_feedback\":304,\"gnss\":320,"
-           "\"engine_status\":336,\"catch_status\":352,\"catch_config\":353}}";
+           "\"engine_status\":336,\"catch_status\":352,\"catch_config\":353}";
+    out += extraFields;
+    out += "}";
     return out;
 }
 

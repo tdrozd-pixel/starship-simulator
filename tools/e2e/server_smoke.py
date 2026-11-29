@@ -7,8 +7,10 @@ Run (after building Release):
 Needs the `websocket-client` package. Starts the server on 127.0.0.1 and a free
 port, checks the protocol described in docs/protocol/truth_stream.md (hello,
 frames, restart, halted frame and heartbeat, a stalled client that must not
-disturb a healthy one, the GNC page and /ws/telemetry (docs/protocol/telemetry_stream.md), and a clean shutdown on Ctrl-Break / SIGINT), and kills
-the server in all cases. Takes about a minute. Exit code 0 means every check passed.
+disturb a healthy one, the GNC page and /ws/telemetry (docs/protocol/telemetry_stream.md), the ground service (docs/protocol/ground_service.md,
+with its --ground-selftest hook), and a clean shutdown on Ctrl-Break / SIGINT), and kills
+the server in all cases. Takes about two minutes. On a laptop on battery, keep the machine awake
+(macOS: caffeinate -is): a maintenance sleep looks like a long stream stall. Exit code 0 means every check passed.
 """
 
 import os
@@ -18,6 +20,7 @@ import struct
 import subprocess
 import sys
 import http.client
+import shutil
 import tempfile
 import time
 import json
@@ -54,6 +57,11 @@ def free_port():
 class Server:
     def __init__(self, exe, *args):
         self.port = free_port()
+        # The server archives by default into ./archive/; tests always archive into a throwaway directory.
+        self.scratch = None
+        if "--archive-dir" not in args:
+            self.scratch = tempfile.mkdtemp(prefix="sim_archive_")
+            args = (*args, "--archive-dir", self.scratch)
         self.log = tempfile.NamedTemporaryFile("w+", delete=False, suffix=".log")
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if IS_WINDOWS else 0
         self.proc = subprocess.Popen(
@@ -93,6 +101,8 @@ class Server:
         if self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait()
+        if self.scratch:
+            shutil.rmtree(self.scratch, ignore_errors=True)
         self.log.close()
         try:
             os.unlink(self.log.name)
@@ -398,6 +408,151 @@ def test_stalled_telemetry_client(exe):
         srv.kill()
 
 
+def http_get_full(port, path):
+    """Returns (status, headers dict with lower-case names, body)."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("GET", path)
+    resp = conn.getresponse()
+    body = resp.read()
+    headers = {k.lower(): v for k, v in resp.getheaders()}
+    conn.close()
+    return resp.status, headers, body
+
+
+def split_frames(body):
+    """Splits a history body into decoded ground frames plus their onboard times."""
+    frames, pos = [], 0
+    while pos + 24 <= len(body):
+        plen, = struct.unpack_from("<H", body, pos + 12)
+        raw = body[pos:pos + 24 + plen]
+        f = decode_ground(raw)
+        sec, frac = struct.unpack_from(">IH", raw, 24 + 6)
+        f["onboard"] = sec + frac / 65536.0
+        frames.append(f)
+        pos += 24 + plen
+    return frames, pos == len(body)
+
+
+def read_until(ws, pred, timeout):
+    """Reads telemetry messages until pred(kind, msg) is true; returns that message or None."""
+    deadline = time.time() + timeout
+    ws.settimeout(0.5)
+    while time.time() < deadline:
+        try:
+            kind, m = recv_tlm(ws)
+        except (websocket.WebSocketTimeoutException, socket.timeout):
+            continue
+        if pred(kind, m):
+            return m
+    return None
+
+
+def test_ground_service(exe):
+    print("ground service: join state, link, acknowledgements, history, archive")
+    archive_dir = tempfile.mkdtemp(prefix="sim_archive_")
+    srv = Server(exe, "--ground-selftest", "--archive-dir", archive_dir)
+    stalled = None
+    try:
+        ws = websocket.create_connection(srv.tlm_url(), timeout=10)
+        kind, hello = recv_tlm(ws)
+        check(kind == "text" and hello.get("ground") == 1, "hello carries ground protocol 1")
+        check(isinstance(hello.get("dictionaryHash"), int) and isinstance(hello.get("dictionaryVersion"), int),
+              "hello carries dictionaryVersion and dictionaryHash")
+        stale = hello.get("stale", {})
+        check(set(stale) == {str(v) for v in APIDS.values()} and all(v >= 1.0 for v in stale.values()),
+              "hello.stale has a threshold per APID")
+
+        # Let the run get going, then join a second client mid-run.
+        time.sleep(3.0)
+        ws2 = websocket.create_connection(srv.tlm_url(), timeout=10)
+        kind, hello2 = recv_tlm(ws2)
+        run = hello2["runId"]
+        check(kind == "text" and run >= 1, f"second client joins run {run}")
+        order = []
+        state = read_until(ws2, lambda k, m: order.append(k if k == "bin" else m["type"]) or
+                           (k == "text" and m["type"] == "state"), 3.0)
+        check(state is not None, "state message arrives after hello and the value table")
+        if state is not None:
+            check(state["runId"] == run and "lastEventSeq" in state and isinstance(state["alarms"], list),
+                  "state has runId, alarms and lastEventSeq")
+            check(order and order[0] == "bin", "value table frames precede state")
+            check(set(state["link"]["apids"]) == {str(v) for v in APIDS.values()}, "state.link lists every APID")
+        link = read_until(ws2, lambda k, m: k == "text" and m["type"] == "link" and
+                          all(a["state"] == "ok" for a in m["apids"].values()), 12.0)
+        check(link is not None, "link message reports all 9 APIDs ok")
+        if link is not None:
+            check(all(a["received"] > 0 and a["lost"] >= 0 for a in link["apids"].values()), "link counts per APID")
+            check(link["lossPercent"] < 2.0, f"link loss is small ({link['lossPercent']})")
+
+        # Synthetic alarm through the test hook, acknowledged by the second client.
+        status, _, _ = http_get(srv.port, "/api/v1/selftest/alarm")
+        check(status == 200, "selftest hook raises an alarm")
+        raised = read_until(ws2, lambda k, m: k == "text" and m["type"] == "alarm" and
+                            m["alarm"]["key"] == "selftest.synthetic", 5.0)
+        check(raised is not None and raised["kind"] == "raised" and raised["alarm"]["state"] == "active_unack",
+              "alarm raised message")
+        if raised is not None:
+            ws2.send(json.dumps({"type": "ack", "alarmId": 424242}))
+            rej = read_until(ws2, lambda k, m: k == "text" and m["type"] == "ack_rejected", 3.0)
+            check(rej is not None and rej["reason"] == "unknown_alarm" and rej["alarmId"] == 424242,
+                  "ack of an unknown alarm is rejected")
+            ws2.send(json.dumps({"type": "ack", "alarmId": raised["alarm"]["id"]}))
+            acked = read_until(ws2, lambda k, m: k == "text" and m["type"] == "alarm" and
+                               m["kind"] == "acknowledged", 3.0)
+            check(acked is not None and acked["alarm"]["state"] == "active_ack"
+                  and acked["eventSeq"] > raised["eventSeq"], "acknowledged event follows the ack")
+            other = read_until(ws, lambda k, m: k == "text" and m["type"] == "ack_rejected", 1.0)
+            check(other is None, "ack_rejected goes only to the client that sent the ack")
+            status, _, body = http_get(srv.port, f"/api/v1/alarms?since={raised['eventSeq'] - 1}")
+            events = json.loads(body)
+            check(status == 200 and [e["kind"] for e in events["events"]][:2] == ["raised", "acknowledged"],
+                  "/api/v1/alarms lists the events in order")
+            check(events["next"] == acked["eventSeq"], "alarms next is the highest eventSeq")
+
+        # History with a stalled telemetry client attached.
+        stalled = websocket.create_connection(
+            srv.tlm_url(), timeout=10, sockopt=[(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)])
+        time.sleep(1.0)
+        t0 = time.time()
+        status, headers, body = http_get_full(srv.port, "/api/v1/history?apid=272&points=100&rank=navigation.positionSigmaEast")
+        dt = time.time() - t0
+        check(status == 200 and dt < 2.0, f"history answers with a stalled client attached ({dt:.2f} s)")
+        frames, whole = split_frames(body)
+        check(whole and 0 < len(frames) <= 100, f"history returns at most points frames ({len(frames)})")
+        check(headers.get("x-returned") == str(len(frames)), "X-Returned matches the body")
+        check(int(headers.get("x-matched", "-1")) >= len(frames), "X-Matched is at least X-Returned")
+        check(headers.get("x-decimated") == ("1" if int(headers["x-matched"]) > len(frames) else "0"), "X-Decimated")
+        check(headers.get("content-type") == "application/octet-stream", "history content type")
+        check(all(f["apid"] == 272 and f["run"] == run for f in frames), "history frames are APID 272 of the run")
+        check(all(b["onboard"] > a["onboard"] for a, b in zip(frames, frames[1:])), "onboard time is monotone")
+        status, _, _ = http_get(srv.port, "/api/v1/history")
+        check(status == 400, "history without apid is 400")
+        status, _, body = http_get(srv.port, "/api/v1/history?apid=272&run=9999")
+        check(status == 404 and json.loads(body)["error"] == "not_found", "history of an unknown run is 404")
+        status, _, body = http_get(srv.port, "/api/v1/runs")
+        runs = json.loads(body)
+        check(status == 200 and runs["current"] == run and runs["runs"][0]["current"] is True
+              and runs["runs"][0]["packets"] > 0, "/api/v1/runs lists the current run")
+
+        # The archive file exists with its magic and run id.
+        files = [f for f in os.listdir(archive_dir) if f.endswith(".tlmarc")]
+        check(len(files) == 1 and files[0].startswith(f"run{run}_"), f"archive file for run {run} ({files})")
+        if files:
+            with open(os.path.join(archive_dir, files[0]), "rb") as f:
+                head = f.read(64)
+            check(len(head) == 64 and head[:8] == b"STLMARC1", "archive magic STLMARC1")
+            check(struct.unpack_from("<HHI", head, 8) == (1, 64, run), "archive formatVersion, headerSize and run id")
+        ws.close()
+        ws2.close()
+        code, seconds = srv.stop_gracefully()
+        check(code == 0, f"clean shutdown with the ground service (code {code}, {seconds:.2f} s)")
+    finally:
+        if stalled is not None:
+            stalled.close()
+        srv.kill()
+        shutil.rmtree(archive_dir, ignore_errors=True)
+
+
 def main():
     exe = sys.argv[1] if len(sys.argv) > 1 else default_server_path()
     print("server:", exe)
@@ -406,6 +561,7 @@ def main():
     test_stalled_client_and_shutdown(exe)
     test_telemetry_stream(exe)
     test_stalled_telemetry_client(exe)
+    test_ground_service(exe)
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

@@ -5,6 +5,7 @@
 //   sim_server --port 9000 --time-scale 0.25 --seed 42 --ideal-sensors
 //   sim_server --web-root path/to/web
 //   sim_server --epoch 2026-11-26T12:30:00Z   UTC instant of sim time zero (metadata only)
+//   sim_server --archive-dir DIR | --no-archive   per-run telemetry archive (default ./archive/)
 //   sim_server --landing pad            land on the pad center instead of the tower catch (default catch)
 //
 // On first run Windows may ask to allow the firewall for Private networks so
@@ -23,6 +24,7 @@
 #include <thread>
 
 #include "sim/server/Epoch.hpp"
+#include "sim/server/GroundService.hpp"
 #include "sim/server/JsonMessages.hpp"
 #include "sim/server/NetUtil.hpp"
 #include "sim/server/SimRunner.hpp"
@@ -74,7 +76,8 @@ void printUsage() {
     std::puts(
         "usage: sim_server [--port N] [--host ADDR] [--web-root DIR] [--seed N]\n"
         "                  [--ideal-sensors] [--landing pad|catch] [--time-scale X] [--autostart]\n"
-        "                  [--epoch YYYY-MM-DDThh:mm:ssZ]");
+        "                  [--epoch YYYY-MM-DDThh:mm:ssZ] [--archive-dir DIR] [--no-archive]\n"
+        "                  [--ground-selftest]   (test hook: enables /api/v1/selftest/*, never in production)");
 }
 
 }  // namespace
@@ -84,6 +87,7 @@ int main(int argc, char** argv) {
     runnerConfig.autostart = false;  // wait for a viewer unless --autostart
     sim::server::TruthServerConfig serverConfig;
     serverConfig.webRoot = SIM_DEFAULT_WEB_ROOT;
+    sim::server::GroundConfig groundConfig;
     sim::server::Epoch epoch = sim::server::parseEpochOrThrow(sim::server::kDefaultEpochUtc);
 
     try {
@@ -118,6 +122,12 @@ int main(int argc, char** argv) {
                 runnerConfig.timeScale = std::stod(next());
             } else if (arg == "--epoch") {
                 epoch = sim::server::parseEpochOrThrow(next());
+            } else if (arg == "--archive-dir") {
+                groundConfig.archiveDir = next();
+            } else if (arg == "--no-archive") {
+                groundConfig.archive = false;
+            } else if (arg == "--ground-selftest") {
+                groundConfig.selfTest = true;
             } else if (arg == "--autostart") {
                 runnerConfig.autostart = true;
             } else if (arg == "--help" || arg == "-h") {
@@ -156,6 +166,8 @@ int main(int argc, char** argv) {
             std::puts("Waiting for a client to connect...");
             std::fflush(stdout);
         };
+        sim::server::GroundService ground(groundConfig);
+        runnerConfig.onRunStart = [&ground](const sim::server::RunInfo& info) { ground.beginRun(info); };
         sim::server::SimRunner runner(runnerConfig, ring, telemetryRing);
 
         sim::server::HelloInfo hello;
@@ -186,7 +198,8 @@ int main(int argc, char** argv) {
         }
 
         sim::server::TruthServer server(
-            serverConfig, ring, telemetryRing, [&runner] { return runner.runId(); }, [&runner] { runner.requestRestart(); }, hello);
+            serverConfig, ring, telemetryRing, [&runner] { return runner.runId(); }, [&runner] { runner.requestRestart(); }, hello,
+            &ground);
 
         serverPtr = &server;
         std::signal(SIGINT, onSignal);
@@ -195,6 +208,7 @@ int main(int argc, char** argv) {
         SetConsoleCtrlHandler(onConsoleEvent, TRUE);
 #endif
 
+        ground.start();
         runner.start();
         server.start();
 
@@ -213,6 +227,14 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(runnerConfig.hop.seed),
                     runnerConfig.hop.idealSensors ? "ideal" : "modeled",
                     runnerConfig.hop.landing == fsw::LandingMode::Catch ? "catch" : "pad");
+        if (groundConfig.archive) {
+            std::printf("Telemetry archive: %s\n", std::filesystem::absolute(groundConfig.archiveDir).string().c_str());
+        } else {
+            std::puts("Telemetry archive: off");
+        }
+        if (groundConfig.selfTest) {
+            std::puts("WARNING: --ground-selftest is on (test hook, not for production).");
+        }
         std::fflush(stdout);
 
         while (!gSignalled.load() && !runner.failed()) {
@@ -222,6 +244,7 @@ int main(int argc, char** argv) {
         std::puts("Shutting down...");
         runner.stop();
         server.stop();
+        ground.stop();
         std::printf("Snapshots dropped (ring full): %llu, dropped for slow clients: %llu\n",
                     static_cast<unsigned long long>(runner.droppedSnapshots()),
                     static_cast<unsigned long long>(server.droppedForClients()));

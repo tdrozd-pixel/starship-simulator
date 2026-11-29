@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "sim/server/GroundService.hpp"
 #include "sim/server/JsonMessages.hpp"
 #include "sim/server/SnapshotRing.hpp"
 #include "sim/server/TelemetryRing.hpp"
@@ -58,7 +59,7 @@ public:
 
     TruthServer(const TruthServerConfig& config, SnapshotRing& ring, TelemetryRing& telemetryRing,
                 std::function<uint32_t()> currentRunId, std::function<void()> onRestart,
-                const HelloInfo& helloTemplate);
+                const HelloInfo& helloTemplate, GroundService* ground = nullptr);
     ~TruthServer();
 
     TruthServer(const TruthServer&) = delete;
@@ -94,6 +95,7 @@ private:
     std::function<uint32_t()> currentRunId_;
     std::function<void()> onRestart_;
     HelloInfo helloTemplate_;
+    GroundService* ground_ = nullptr;  // optional; not owned
 
     mg_context* ctx_ = nullptr;
     int boundPort_ = 0;

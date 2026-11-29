@@ -6,7 +6,18 @@ add_library(sim_server_core STATIC
     src/TruthServer.cpp
     src/WsEndpoint.cpp
     src/TelemetryFrame.cpp
+    src/GroundJson.cpp
+    src/GroundService.cpp
     src/NetUtil.cpp)
+
+# Ground core (pure C++, no networking): decoder, limits, alarms, link, archive, history.
+target_sources(sim_server_core PRIVATE
+    src/ground/PacketDecoder.cpp
+    src/ground/LimitChecker.cpp
+    src/ground/AlarmManager.cpp
+    src/ground/LinkMonitor.cpp
+    src/ground/Archive.cpp
+    src/ground/History.cpp)
 
 target_include_directories(sim_server_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(sim_server_core PUBLIC sim_vehicle PRIVATE civetweb)

@@ -54,6 +54,13 @@ public:
     // Called (no lock held) for each complete client text message.
     void setTextHandler(std::function<void(std::string_view)> handler) { textHandler_ = std::move(handler); }
 
+    // Like setTextHandler, but also tells which client sent the message (an opaque id for sendTo).
+    void setClientTextHandler(std::function<void(std::string_view, const void*)> handler) {
+        clientTextHandler_ = std::move(handler);
+    }
+    // Queues an essential text item for one client; false when it is gone. Takes the endpoint mutex.
+    bool sendTo(const void* client, std::string text);
+
     void attach(mg_context* ctx, const char* path);
     void markAllDead();  // wake senders so mg_stop can join them
 
@@ -66,7 +73,7 @@ public:
     // civetweb callbacks (public so the C trampolines can reach them).
     bool onConnect();  // false: refuse
     void onReady(mg_connection* conn);
-    void onData(int bits, const char* data, std::size_t len);
+    void onData(const mg_connection* conn, int bits, const char* data, std::size_t len);
     void onClose(const mg_connection* conn);
 
 private:
@@ -80,6 +87,7 @@ private:
     std::size_t maxClients_;
     std::function<void(std::vector<Item>&)> joinHook_;
     std::function<void(std::string_view)> textHandler_;
+    std::function<void(std::string_view, const void*)> clientTextHandler_;
 
     mutable std::mutex mutex_;
     std::vector<std::unique_ptr<Client>> clients_;

@@ -13,8 +13,8 @@ int connectHandler(const mg_connection*, void* user) { return static_cast<WsEndp
 
 void readyHandler(mg_connection* conn, void* user) { static_cast<WsEndpoint*>(user)->onReady(conn); }
 
-int dataHandler(mg_connection*, int bits, char* data, size_t len, void* user) {
-    static_cast<WsEndpoint*>(user)->onData(bits, data, len);
+int dataHandler(mg_connection* conn, int bits, char* data, size_t len, void* user) {
+    static_cast<WsEndpoint*>(user)->onData(conn, bits, data, len);
     return 1;  // keep the connection open
 }
 
@@ -145,7 +145,7 @@ void WsEndpoint::senderMain(Client* c) {
     }
 }
 
-void WsEndpoint::onData(int bits, const char* data, std::size_t len) {
+void WsEndpoint::onData(const mg_connection* conn, int bits, const char* data, std::size_t len) {
     const bool fin = (bits & 0x80) != 0;
     const bool text = (bits & 0xF) == MG_WEBSOCKET_OPCODE_TEXT;
     if (!fin || !text || data == nullptr || len > kMaxClientMessage) {
@@ -154,6 +154,23 @@ void WsEndpoint::onData(int bits, const char* data, std::size_t len) {
     if (textHandler_) {
         textHandler_(std::string_view(data, len));
     }
+    if (clientTextHandler_) {
+        clientTextHandler_(std::string_view(data, len), conn);
+    }
+}
+
+bool WsEndpoint::sendTo(const void* client, std::string text) {
+    Item item;
+    item.essential = true;
+    item.text = std::move(text);
+    const std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& c : clients_) {
+        if (c->conn == client) {
+            enqueue(*c, item);
+            return true;
+        }
+    }
+    return false;
 }
 
 void WsEndpoint::onClose(const mg_connection* conn) {

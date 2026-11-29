@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "civetweb.h"
+#include "sim/server/GroundJson.hpp"
 #include "sim/server/TelemetryFrame.hpp"
 #include "sim/vehicle/TruthSnapshot.hpp"
 
@@ -24,17 +25,56 @@ int gncRedirectHandler(mg_connection* conn, void*) {
     return 1;
 }
 
+const char* statusText(int status) {
+    switch (status) {
+        case 200: return "OK";
+        case 400: return "Bad Request";
+        case 404: return "Not Found";
+        case 409: return "Conflict";
+        case 413: return "Payload Too Large";
+        case 503: return "Service Unavailable";
+        default: return "Error";
+    }
+}
+
+// GET /api/v1/...: all logic lives in GroundService::handleHttp (docs/protocol/ground_service.md).
+int apiHandler(mg_connection* conn, void* user) {
+    GroundService* ground = static_cast<GroundService*>(user);
+    const mg_request_info* info = mg_get_request_info(conn);
+    HttpResponse r;
+    if (std::string_view(info->request_method) != "GET") {
+        r.status = 400;
+        r.body = ground::errorBody("bad_request", "only GET is supported");
+    } else {
+        r = ground->handleHttp(info->local_uri != nullptr ? info->local_uri : "",
+                               info->query_string != nullptr ? info->query_string : "");
+    }
+    mg_printf(conn,
+              "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
+              "Connection: close\r\n",
+              r.status, statusText(r.status), r.contentType.c_str(), r.body.size());
+    for (const auto& h : r.headers) {
+        mg_printf(conn, "%s: %s\r\n", h.first.c_str(), h.second.c_str());
+    }
+    mg_printf(conn, "\r\n");
+    if (!r.body.empty()) {
+        mg_write(conn, r.body.data(), r.body.size());
+    }
+    return 1;
+}
+
 }  // namespace
 
 TruthServer::TruthServer(const TruthServerConfig& config, SnapshotRing& ring, TelemetryRing& telemetryRing,
                          std::function<uint32_t()> currentRunId, std::function<void()> onRestart,
-                         const HelloInfo& helloTemplate)
+                         const HelloInfo& helloTemplate, GroundService* ground)
     : config_(config),
       ring_(ring),
       telemetryRing_(telemetryRing),
       currentRunId_(std::move(currentRunId)),
       onRestart_(std::move(onRestart)),
       helloTemplate_(helloTemplate),
+      ground_(ground),
       truth_(kQueueCapacity, connections_, kMaxClients),
       telemetry_(kTelemetryQueueCapacity, connections_, kMaxClients) {
     helloTemplate_.timeScale = config.timeScale;
@@ -45,7 +85,19 @@ TruthServer::TruthServer(const TruthServerConfig& config, SnapshotRing& ring, Te
         }
     });
     telemetry_.setJoinHook([this](std::vector<WsEndpoint::Item>& initial) { telemetryJoin(initial); });
-    // No text handler on telemetry: a console cannot command anything.
+    // A console cannot command anything; the only client messages are alarm acknowledgements.
+    if (ground_ != nullptr) {
+        ground_->setPublish([this](std::string json, bool essential) {
+            WsEndpoint::Item item;
+            item.essential = essential;
+            item.text = std::move(json);
+            const std::lock_guard<std::mutex> lock(telemetry_.mutex());
+            telemetry_.enqueueAllLocked(item);
+        });
+        ground_->setReply([this](const void* client, std::string json) { telemetry_.sendTo(client, std::move(json)); });
+        telemetry_.setClientTextHandler(
+            [this](std::string_view text, const void* client) { ground_->handleClientMessage(text, client); });
+    }
 }
 
 TruthServer::~TruthServer() { stop(); }
@@ -99,6 +151,9 @@ void TruthServer::start() {
     mg_set_request_handler(ctx_, "/gnc$", gncRedirectHandler, nullptr);
     truth_.attach(ctx_, "/ws/truth");
     telemetry_.attach(ctx_, "/ws/telemetry");
+    if (ground_ != nullptr) {
+        mg_set_request_handler(ctx_, "/api/v1/", apiHandler, ground_);
+    }
 
     mg_server_port ports[4] = {};
     const int n = mg_get_server_ports(ctx_, 4, ports);
@@ -143,12 +198,19 @@ void TruthServer::truthJoin(std::vector<WsEndpoint::Item>& initial) {
 
 void TruthServer::telemetryJoin(std::vector<WsEndpoint::Item>& initial) {
     WsEndpoint::Item helloItem;
-    helloItem.text = makeTelemetryHello(telemetryRunId_ != 0 ? telemetryRunId_ : currentRunId_(), config_.timeScale);
+    const uint32_t runId = telemetryRunId_ != 0 ? telemetryRunId_ : currentRunId_();
+    helloItem.text = makeTelemetryHello(runId, config_.timeScale, ground_ != nullptr ? GroundService::helloFields() : std::string());
     initial.push_back(std::move(helloItem));
     for (const CvtEntry& e : cvt_) {
         if (e.valid) {
             initial.push_back(e.item);
         }
+    }
+    if (ground_ != nullptr) {
+        // Lock order: endpoint mutex (held here), then the ground mutex inside joinJson.
+        WsEndpoint::Item state;
+        state.text = ground_->joinJson(runId);
+        initial.push_back(std::move(state));
     }
 }
 
@@ -246,34 +308,41 @@ void TruthServer::telemetryBroadcasterMain() {
 
             // run_started, the table update and the fan-out are one critical
             // section, so a joining client sees a consistent picture.
-            const std::lock_guard<std::mutex> lock(telemetry_.mutex());
-            if (t.runId != lastRunId) {
-                lastRunId = t.runId;
-                telemetryRunId_ = t.runId;
+            {
+                const std::lock_guard<std::mutex> lock(telemetry_.mutex());
+                if (t.runId != lastRunId) {
+                    lastRunId = t.runId;
+                    telemetryRunId_ = t.runId;
+                    for (CvtEntry& e : cvt_) {
+                        e.valid = false;  // current run only
+                    }
+                    WsEndpoint::Item started;
+                    started.essential = true;
+                    uint64_t seed = 0;
+                    started.text = (ground_ != nullptr && ground_->runSeed(t.runId, seed)) ? makeRunStarted(t.runId, seed)
+                                                                                          : makeRunStarted(t.runId);
+                    telemetry_.enqueueAllLocked(started);
+                }
+                CvtEntry* slot = nullptr;
                 for (CvtEntry& e : cvt_) {
-                    e.valid = false;  // current run only
+                    if (e.valid && e.apid == apid) {
+                        slot = &e;
+                        break;
+                    }
+                    if (!e.valid && slot == nullptr) {
+                        slot = &e;
+                    }
                 }
-                WsEndpoint::Item started;
-                started.essential = true;
-                started.text = makeRunStarted(t.runId);
-                telemetry_.enqueueAllLocked(started);
-            }
-            CvtEntry* slot = nullptr;
-            for (CvtEntry& e : cvt_) {
-                if (e.valid && e.apid == apid) {
-                    slot = &e;
-                    break;
+                if (slot != nullptr) {
+                    slot->valid = true;
+                    slot->apid = apid;
+                    slot->item = item;
                 }
-                if (!e.valid && slot == nullptr) {
-                    slot = &e;
-                }
+                telemetry_.enqueueAllLocked(item);
             }
-            if (slot != nullptr) {
-                slot->valid = true;
-                slot->apid = apid;
-                slot->item = item;
+            if (ground_ != nullptr) {
+                ground_->offer(t);  // after the live fan-out; never blocks
             }
-            telemetry_.enqueueAllLocked(item);
         }
         if (!drained) {
             std::this_thread::sleep_for(kIdleSleep);
