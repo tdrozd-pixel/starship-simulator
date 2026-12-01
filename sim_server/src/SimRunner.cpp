@@ -9,8 +9,9 @@
 
 namespace sim::server {
 
-SimRunner::SimRunner(const SimRunnerConfig& config, SnapshotRing& ring, TelemetryRing& telemetryRing)
-    : config_(config), ring_(ring), telemetryRing_(telemetryRing) {}
+SimRunner::SimRunner(const SimRunnerConfig& config, SnapshotRing& ring, TelemetryRing& telemetryRing,
+                     SceneRing* sceneRing)
+    : config_(config), ring_(ring), telemetryRing_(telemetryRing), sceneRing_(sceneRing) {}
 
 SimRunner::~SimRunner() { stop(); }
 
@@ -70,6 +71,32 @@ void SimRunner::deliver(const uint8_t* packet, std::size_t length, double ground
     }
 }
 
+void SimRunner::deliverFrame(const vehicle::SceneFrame& frame) noexcept {
+    if (sceneRing_ == nullptr) {
+        return;
+    }
+    SceneItem item;
+    item.kind = SceneItem::Kind::Frame;
+    item.runId = runId_.load(std::memory_order_relaxed);
+    item.frame = frame;
+    item.frame.runId = item.runId;
+    if (!sceneRing_->tryPush(item)) {
+        sceneDropped_.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void SimRunner::pushSceneMarker(SceneItem::Kind kind, uint32_t runId) {
+    if (sceneRing_ == nullptr) {
+        return;
+    }
+    SceneItem item;
+    item.kind = kind;
+    item.runId = runId;
+    while (!sceneRing_->tryPush(item) && !stop_.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
 void SimRunner::threadMain() {
     try {
         while (!stop_) {
@@ -97,10 +124,12 @@ void SimRunner::threadMain() {
                 info.timeScale = config_.timeScale;
                 config_.onRunStart(info);
             }
+            pushSceneMarker(SceneItem::Kind::RunStarted, newRunId);
 
             vehicle::HopScenarioOptions options = config_.hop;
             options.snapshotSink = this;
             options.telemetrySink = this;
+            options.videoSink = this;
             // Allocation is fine here: this is outside the step loop.
             vehicle::HopScenario scenario = vehicle::buildHopScenario(options);
 
@@ -117,6 +146,8 @@ void SimRunner::threadMain() {
                 // stepCount() is one past the last executed step, so it is strictly
                 // greater than the step of every periodic snapshot.
                 scenario.snapshotPublisher->publishFinal(scenario.sim->stepCount(), scenario.sim->time());
+                // Frames still in the video links are not delivered.
+                pushSceneMarker(SceneItem::Kind::RunEnded, newRunId);
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [this] { return stop_.load() || restart_.load(); });
             }

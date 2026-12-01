@@ -209,6 +209,40 @@ void GimbalFeedbackModel::update(const StepContext& ctx) {
     havePrevious_ = true;
 }
 
+FlapFeedbackModel::FlapFeedbackModel(std::string name, double rateHz, const HopperDynamics& truth,
+                                     FlapFeedbackSpec spec, uint64_t seed)
+    : Model(std::move(name), rateHz), truth_(truth), spec_(spec), rng_(seed) {
+    bias_.setZero();
+    if (!spec_.ideal) {
+        for (int i = 0; i < aero::kFlapCount; ++i) {
+            bias_[i] = rng_.normal(0.0, spec_.biasSigma);
+        }
+    }
+}
+
+void FlapFeedbackModel::initialize(Bus& bus) { out_ = &bus.channel<FlapFeedbackMsg>(channels::kFlapFeedback); }
+
+void FlapFeedbackModel::update(const StepContext& ctx) {
+    FlapFeedbackMsg now;
+    const FlapVector& actual = truth_.state().flapAngle;  // actual positions, never commands
+    for (int i = 0; i < aero::kFlapCount; ++i) {
+        double angle = actual[i];
+        if (!spec_.ideal) {
+            angle = quantize(angle + bias_[i] + rng_.normal(0.0, spec_.noiseSigma), spec_.quantum);
+        }
+        now.valid[i] = spec_.ideal || !spec_.failed[i];
+        now.angle[i] = now.valid[i] ? angle : 0.0;
+    }
+    if (spec_.ideal) {
+        out_->publish(now, ctx.t);
+        return;
+    }
+    // One sample of latency: publish what was measured on the previous update.
+    out_->publish(havePrevious_ ? previous_ : now, ctx.t);
+    previous_ = now;
+    havePrevious_ = true;
+}
+
 EngineFeedbackModel::EngineFeedbackModel(std::string name, double rateHz, const HopperDynamics& truth,
                                          EngineFeedbackSpec spec, uint64_t seed)
     : Model(std::move(name), rateHz), truth_(truth), spec_(spec), rng_(seed) {}

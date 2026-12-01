@@ -1,0 +1,62 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #05070a; color: #d8e0ea; }
+body { display: flex; flex-direction: column; font: 13px/1.35 ui-monospace, Consolas, Menlo, monospace; }
+[hidden] { display: none !important; }
+button, select { font: inherit; color: inherit; background: #131a24; border: 1px solid #2c3a4c; border-radius: 3px; padding: 3px 10px; cursor: pointer; }
+button:hover { border-color: #35d7ff; }
+button:focus-visible, select:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 10px; border-bottom: 1px solid #1d2733; }
+.pos { font-size: 16px; font-weight: bold; letter-spacing: 0.15em; color: #35d7ff; }
+#presets { display: flex; flex-wrap: wrap; gap: 4px; }
+#presets button[aria-pressed="true"] { background: #35d7ff; border-color: #35d7ff; color: #001018; font-weight: bold; }
+.spacer { flex: 1; }
+.quality { color: #8c99a8; white-space: nowrap; }
+.conn { padding: 1px 8px; border-radius: 3px; font-weight: bold; background: #f0b030; color: #000; white-space: nowrap; }
+.conn.open { background: #4ccf6a; }
+.conn.error { background: #e04848; color: #fff; }
+#alert { padding: 6px 10px; background: #e04848; color: #fff; font-weight: bold; }
+
+#stage { position: relative; flex: 1; min-height: 0; margin: 4px; }
+#view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#tiles { position: absolute; inset: 0; }
+#empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #8c99a8; pointer-events: none; }
+
+/* A tile is a button laid over its picture on the shared canvas. */
+button.tile { position: absolute; display: block; margin: 0; padding: 0; background: transparent; border: 1px solid #1d2733; border-radius: 0; overflow: hidden; text-align: left; container-type: inline-size; }
+button.tile:hover { border-color: #35d7ff; }
+button.tile:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+.tile span { position: absolute; white-space: nowrap; padding: 1px 6px; background: rgba(0, 0, 0, 0.62); color: #fff; }
+.tile .t-name { top: 0; left: 0; max-width: 62%; overflow: hidden; text-overflow: ellipsis; }
+.tile .t-status { top: 0; right: 0; font-weight: bold; color: #000; background: #4ccf6a; }
+.tile[data-status="LOADING"] .t-status { background: #35d7ff; }
+.tile[data-status="FROZEN"] .t-status { background: #f0b030; }
+.tile[data-status="NO SIGNAL"] .t-status { background: #e04848; color: #fff; }
+.tile[data-status="RUN ENDED"] .t-status { background: #9fb0c4; }
+.tile[data-status="FROZEN"] { border-color: #f0b030; }
+.tile[data-status="NO SIGNAL"] { border-color: #e04848; }
+.tile .t-time { bottom: 0; left: 0; font-variant-numeric: tabular-nums; }
+.tile .t-age { bottom: 0; right: 0; font-variant-numeric: tabular-nums; }
+.tile .t-center { display: none; left: 50%; top: 50%; transform: translate(-50%, -50%); background: none; color: #ff7a7a; font-weight: bold; font-size: 7cqw; letter-spacing: 0.1em; }
+.tile[data-status="NO SIGNAL"] .t-center { display: block; }
+@container (max-width: 260px) {
+  .tile span { font-size: 10px; padding: 0 3px; }
+  .tile .t-center { font-size: 7cqw; }
+}
+
+footer { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 3px 10px; color: #6f7d8c; font-size: 11px; border-top: 1px solid #1d2733; }
+.sim-label-compact { display: none; }
+#notes { color: #e6b455; }
+#debug { font-variant-numeric: tabular-nums; }
+
+/* ?embed=1: compact chrome for a console iframe. */
+body.embed header { gap: 4px 8px; padding: 2px 4px; }
+body.embed .pos, body.embed .quality { display: none; }
+/* The footer stays in a panel: the "simulated, estimates" label (short form) and the warnings. */
+body.embed footer { gap: 0 8px; padding: 1px 4px; font-size: 10px; line-height: 1.3; }
+body.embed .sim-label { display: none; }
+body.embed .sim-label-compact { display: inline; }
+body.embed button, body.embed .conn { font-size: 11px; padding: 0 6px; }
+body.embed button.tile { padding: 0; }
+body.embed #stage { margin: 2px; }
+body.embed .tile span { font-size: 10px; padding: 0 3px; }
+body.embed .tile .t-center { font-size: 7cqw; }

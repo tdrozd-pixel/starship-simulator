@@ -14,7 +14,7 @@
 namespace sim::server::ground {
 
 inline constexpr std::uint32_t kDictionaryVersion = 1U;
-inline constexpr std::uint32_t kDictionaryHash = 0x32D2E442U;  // FNV-1a 32 of the canonical dictionary JSON
+inline constexpr std::uint32_t kDictionaryHash = 0xF7BC6C70U;  // FNV-1a 32 of the canonical dictionary JSON
 
 inline constexpr double kUnbounded = std::numeric_limits<double>::quiet_NaN();
 inline constexpr std::uint32_t kAllModes = 0xFFFFFFFFU;
@@ -58,9 +58,9 @@ struct PacketDef {
     std::uint16_t paramCount;
 };
 
-inline constexpr std::size_t kParamCount = 157;
+inline constexpr std::size_t kParamCount = 170;
 inline constexpr std::size_t kLimitCount = 19;
-inline constexpr std::size_t kPacketCount = 9;
+inline constexpr std::size_t kPacketCount = 10;
 
 inline constexpr std::array<PacketDef, kPacketCount> kPackets{{
     {0x100U, "fsw_status", 20U, 0.1, 0U, 11U},
@@ -72,6 +72,7 @@ inline constexpr std::array<PacketDef, kPacketCount> kPackets{{
     {0x140U, "gnss", 56U, 0.1, 106U, 12U},
     {0x160U, "catch_status", 40U, 0.1, 118U, 19U},
     {0x161U, "catch_config", 80U, 1.0, 137U, 20U},
+    {0x131U, "flap_status", 52U, 0.1, 157U, 13U},
 }};
 
 inline constexpr std::array<LimitDef, kLimitCount> kLimits{{
@@ -254,6 +255,19 @@ inline constexpr std::array<ParamDef, kParamCount> kParams{{
     {"catch_config.windowAlong", 0x161U, 68U, ParamType::F32, 0U, -1, "m"},
     {"catch_config.windowSink", 0x161U, 72U, ParamType::F32, 0U, -1, "m/s"},
     {"catch_config.windowTilt", 0x161U, 76U, ParamType::F32, 0U, -1, "rad"},
+    {"flap_status.commanded", 0x131U, 0U, ParamType::Bool, 0U, -1, ""},
+    {"flap_status.flaps[0].valid", 0x131U, 4U, ParamType::Bool, 0U, -1, ""},
+    {"flap_status.flaps[0].command", 0x131U, 8U, ParamType::F32, 0U, -1, "rad"},
+    {"flap_status.flaps[0].angle", 0x131U, 12U, ParamType::F32, 0U, -1, "rad"},
+    {"flap_status.flaps[1].valid", 0x131U, 16U, ParamType::Bool, 0U, -1, ""},
+    {"flap_status.flaps[1].command", 0x131U, 20U, ParamType::F32, 0U, -1, "rad"},
+    {"flap_status.flaps[1].angle", 0x131U, 24U, ParamType::F32, 0U, -1, "rad"},
+    {"flap_status.flaps[2].valid", 0x131U, 28U, ParamType::Bool, 0U, -1, ""},
+    {"flap_status.flaps[2].command", 0x131U, 32U, ParamType::F32, 0U, -1, "rad"},
+    {"flap_status.flaps[2].angle", 0x131U, 36U, ParamType::F32, 0U, -1, "rad"},
+    {"flap_status.flaps[3].valid", 0x131U, 40U, ParamType::Bool, 0U, -1, ""},
+    {"flap_status.flaps[3].command", 0x131U, 44U, ParamType::F32, 0U, -1, "rad"},
+    {"flap_status.flaps[3].angle", 0x131U, 48U, ParamType::F32, 0U, -1, "rad"},
 }};
 
 }  // namespace sim::server::ground

@@ -2,14 +2,10 @@ import * as THREE from 'three';
 import { VISUAL } from './visualParams.js';
 import { createInterpolator } from './interpolator.js';
 import { createTruthClient } from './truthClient.js';
-import { buildScene } from './sceneBuilder.js';
-import { applyEnvironment } from './environment.js';
-import { addGroundImagery } from './groundImagery.js';
-import { createVehicleView } from './vehicleView.js';
-import { SHIP_MODEL_URL, BOOSTER_MODEL_URL, BOOSTER_PREVIEW_ENU, modelOptions } from './modelRig.js';
+import { createWorld } from './world.js';
+import { BOOSTER_MODEL_URL, BOOSTER_PREVIEW_ENU, modelOptions } from './modelRig.js';
 import { loadModel } from './modelLoader.js';
 import { enuToThree } from './frames.js';
-import { createTowerView } from './towerView.js';
 import { createCameraRig } from './cameraRig.js';
 import { createHud } from './hud.js';
 import { buildTelemetry } from './hudModel.js';
@@ -18,12 +14,9 @@ import { createRecorder, createFramePacer, pickMimeType, makeFilename } from './
 
 const canvas = document.getElementById('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-const scene = buildScene();
-applyEnvironment(renderer, scene);
-const vehicle = createVehicleView();
-scene.add(vehicle.root);
-const towerView = createTowerView();
-scene.add(towerView.root);
+// Without the close-range ground detail the cameras use: it hardly shows at orbit camera distances.
+const world = createWorld(renderer, { pole: true, groundDetail: false });
+const { scene, vehicle } = world;
 const rig = createCameraRig(renderer, canvas);
 
 const interp = createInterpolator({
@@ -45,8 +38,7 @@ client = createTruthClient({
   url,
   onHello: (h) => {
     hud.setHello(h);
-    towerView.build(h.tower);
-    vehicle.setTower(h.tower);
+    world.setHello(h);
     interp.setTimeScale(h.timeScale);
     interp.setSnapshotRate(h.snapshotRateHz);
     interp.reset(h.runId);
@@ -162,7 +154,7 @@ function updateDebug(nowMs) {
 window.__viewStats = { renders: 0, shipModel: 'procedural', boosterPreview: false };
 
 // ---- Ground imagery ------------------------------------------------------------
-addGroundImagery(scene, renderer, scene.userData.placeholders)
+world.loadGroundImagery()
   .then((manifest) => {
     if (!manifest) return;
     window.__viewStats.groundImagery = true;
@@ -176,8 +168,8 @@ addGroundImagery(scene, renderer, scene.userData.placeholders)
 // Loaded in the background; the procedural Ship stays if anything fails.
 const models = modelOptions(location.search);
 if (models.ship) {
-  loadModel(SHIP_MODEL_URL)
-    .then((model) => { vehicle.useModel(model); window.__viewStats.shipModel = 'glb'; })
+  world.loadShipModel()
+    .then(() => { window.__viewStats.shipModel = 'glb'; })
     .catch((e) => console.warn('Ship model not loaded, showing the procedural Ship:', e.message || e));
 }
 if (models.boosterPad) {
@@ -198,6 +190,16 @@ if (models.boosterPad) {
 
 // ---- Render loop ---------------------------------------------------------------
 
+// The sun shadow box follows the vehicle (the pad before the first sample) and grows with the view distance.
+const shadowFocus = { center: [0, 0, 0], radius: 60 };
+function fitShadow(s) {
+  for (let i = 0; i < 3; i++) shadowFocus.center[i] = s ? s.pos[i] : 0;
+  shadowFocus.center[2] += VISUAL.shipHeight / 2;
+  const distance = rig.camera.position.distanceTo(rig.controls.target);
+  shadowFocus.radius = Math.min(160, Math.max(45, 0.8 * distance));
+  world.prepareView(rig.camera, shadowFocus);
+}
+
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame);
@@ -210,14 +212,14 @@ function frame(now) {
   last = now;
   const s = interp.sample(now / 1000);
   if (s) {
-    vehicle.apply(s);
-    towerView.apply(s);
+    world.apply(s);
     rig.update(vehicle.root.position, dt);
   } else {
     vehicle.hide();
     rig.update(null, dt);
   }
   hud.update(s, now);
+  fitShadow(s);
   renderer.render(scene, rig.camera);
   window.__viewStats.renders++;
   updateDebug(now);

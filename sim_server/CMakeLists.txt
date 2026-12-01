@@ -8,7 +8,9 @@ add_library(sim_server_core STATIC
     src/TelemetryFrame.cpp
     src/GroundJson.cpp
     src/GroundService.cpp
-    src/NetUtil.cpp)
+    src/NetUtil.cpp
+    src/SceneWireFormat.cpp
+    src/VideoOutageArg.cpp)
 
 # Ground core (pure C++, no networking): decoder, limits, alarms, link, archive, history.
 target_sources(sim_server_core PRIVATE

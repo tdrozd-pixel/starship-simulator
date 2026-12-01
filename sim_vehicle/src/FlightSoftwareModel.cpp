@@ -10,6 +10,7 @@ void SimHal::bind(Bus& bus) {
     gnss_ = &bus.channel<GnssMsg>(channels::kGnss);
     gimbalFeedback_ = &bus.channel<GimbalFeedbackMsg>(channels::kGimbalFeedback);
     engineFeedback_ = &bus.channel<EngineFeedbackMsg>(channels::kEngineFeedback);
+    flapFeedback_ = &bus.channel<FlapFeedbackMsg>(channels::kFlapFeedback);
     commands_ = &bus.channel<ActuatorCommandMsg>(channels::kActuatorCmd);
     telemetry_ = &bus.channel<FswTelemetryMsg>(channels::kFswTelemetry);
 }
@@ -79,6 +80,17 @@ fsw::EngineFeedbackSample SimHal::readEngineFeedback() {
     return sample;
 }
 
+fsw::FlapFeedbackSample SimHal::readFlapFeedback() {
+    fsw::FlapFeedbackSample sample;
+    const auto& msg = flapFeedback_->latest();
+    sample.stamp = msg.stamp;
+    for (int i = 0; i < fsw::kFlapCount; ++i) {
+        sample.valid[i] = msg.valid() && msg.data.valid[i];
+        sample.angle[i] = msg.data.angle[i];
+    }
+    return sample;
+}
+
 void SimHal::commandActuators(const fsw::ActuatorCommand& command) {
     ActuatorCommandMsg msg;
     for (int i = 0; i < kEngineCount; ++i) {
@@ -87,6 +99,10 @@ void SimHal::commandActuators(const fsw::ActuatorCommand& command) {
     }
     for (int i = 0; i < kSeaLevelEngineCount; ++i) {
         msg.gimbals[i] = GimbalCommandMsg{command.gimbals[i].pitch, command.gimbals[i].yaw};
+    }
+    msg.flapsCommanded = command.flapsCommanded;
+    for (int i = 0; i < fsw::kFlapCount; ++i) {
+        msg.flapAngle[i] = command.flapAngle[i];
     }
     commands_->publish(msg, time_);
 }

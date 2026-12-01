@@ -1,0 +1,14 @@
+{
+  "comment": "Camera lab fixture. All placements are estimates (SpaceX camera placement is not public). For entries with fromPinHeight, the z of position and target is added to the catch pin height from hello.tower.pinHeight.",
+  "cameras": [
+    { "index": 0, "id": "engine_bay_a", "name": "Engine bay A", "link": 0, "mount": "body", "position": [3.69, 0.65, 2.8], "target": [0, 0, 1.7], "up": [0, 0, 1], "vfovDeg": 75, "near": 0.05, "far": 8000, "width": 960, "height": 540, "track": false, "presets": ["prop"] },
+    { "index": 1, "id": "engine_bay_b", "name": "Engine bay B", "link": 0, "mount": "body", "position": [-3.69, 0.65, 2.8], "target": [0, 0, 1.7], "up": [0, 0, 1], "vfovDeg": 75, "near": 0.05, "far": 8000, "width": 960, "height": 540, "track": false, "presets": ["prop"] },
+    { "index": 2, "id": "aft_down", "name": "Aft down", "link": 0, "mount": "body", "position": [-6.8, 0, 3.2], "target": [-1.5, 0, -9], "up": [-1, 0, 0], "vfovDeg": 75, "near": 0.1, "far": 8000, "width": 960, "height": 540, "track": false, "presets": ["prop", "gnc"] },
+    { "index": 3, "id": "pin_left", "name": "Pin left", "link": 0, "mount": "body", "position": [0, 4.8, 5], "target": [0, 7, 0], "up": [0, 0, 1], "fromPinHeight": true, "vfovDeg": 70, "near": 0.1, "far": 8000, "width": 960, "height": 540, "track": false, "presets": ["gnc", "struct"] },
+    { "index": 4, "id": "pin_right", "name": "Pin right", "link": 0, "mount": "body", "position": [0, -4.8, 5], "target": [0, -7, 0], "up": [0, 0, 1], "fromPinHeight": true, "vfovDeg": 70, "near": 0.1, "far": 8000, "width": 960, "height": 540, "track": false, "presets": ["gnc", "struct"] },
+    { "index": 5, "id": "pad_wide", "name": "Pad wide", "link": 1, "mount": "world", "position": [-140, -170, 6], "target": [0, 0, 26], "up": [0, 0, 1], "vfovDeg": 40, "near": 0.5, "far": 8000, "width": 960, "height": 540, "track": true, "presets": ["flight", "gnc", "prop", "struct"] },
+    { "index": 6, "id": "tower_top", "name": "Tower top", "link": 1, "mount": "world", "position": [53.5, 0, 148], "target": [42, 0, 75], "up": [-1, 0, 0], "vfovDeg": 30, "near": 0.5, "far": 8000, "width": 960, "height": 540, "track": false, "presets": ["gnc", "flight"] },
+    { "index": 7, "id": "tower_arm", "name": "Tower arm", "link": 1, "mount": "world", "position": [53.5, 13, 86], "target": [42, 7, 75.5], "up": [0, 0, 1], "vfovDeg": 55, "near": 0.2, "far": 8000, "width": 960, "height": 540, "track": false, "presets": ["struct", "flight"] },
+    { "index": 8, "id": "tracker", "name": "Tracker", "link": 1, "mount": "world", "position": [-900, -1200, 15], "target": [0, 0, 26], "up": [0, 0, 1], "vfovDeg": 5, "near": 2.0, "far": 8000, "width": 960, "height": 540, "track": true, "presets": ["flight"] }
+  ]
+}

@@ -33,6 +33,8 @@ struct TruthSnapshot {
     double armAngle[2] = {};     // ACTUAL arm closure angle psi, from open [rad], arm 0 then arm 1
     uint32_t towerState = 0;     // 0 Open, 1 Closing, 2 Closed, 3 Holding, 4 Opening
     uint32_t catchResult = 0;    // 0 None, 1 Caught, 2 ArmStrike, 3 TowerStrike
+    // ACTUAL flap fold angles [rad], 0 fully extended. Order: fwd L (body +y), fwd R, aft L, aft R.
+    double flapAngle[aero::kFlapCount] = {};
 };
 
 constexpr uint32_t kSnapEngineRunning = 1u << 0;

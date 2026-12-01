@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -7,6 +8,7 @@
 #include "fsw/HopFlightComputer.hpp"
 #include "sim/core/Simulation.hpp"
 #include "sim/env/Weather.hpp"
+#include "sim/vehicle/CameraParams.hpp"
 #include "sim/vehicle/Downlink.hpp"
 #include "sim/vehicle/FlightSoftwareModel.hpp"
 #include "sim/vehicle/HopperDynamics.hpp"
@@ -17,6 +19,7 @@
 #include "sim/vehicle/TowerParams.hpp"
 #include "sim/vehicle/TruthSnapshot.hpp"
 #include "sim/vehicle/TruthSnapshotPublisher.hpp"
+#include "sim/vehicle/VideoLink.hpp"
 
 namespace sim::vehicle {
 
@@ -33,6 +36,7 @@ struct HopScenarioOptions {
     double altimeterRateHz = 50.0;
     double gimbalFeedbackRateHz = 100.0;
     double engineFeedbackRateHz = 100.0;
+    double flapFeedbackRateHz = 100.0;
     double downlinkRateHz = 100.0;
     double gnssModelRateHz = 100.0;  // times the GNSS latency; solutions come at gnss.outputRateHz
     HopperParams vehicle;
@@ -47,8 +51,14 @@ struct HopScenarioOptions {
     GnssSpec gnss;
     GimbalFeedbackSpec gimbalFeedback;
     EngineFeedbackSpec engineFeedback;
+    FlapFeedbackSpec flapFeedback;
     TelemetrySink* telemetrySink = nullptr;  // non-owning; null: no downlink
     DownlinkSpec downlink;
+    // Camera video links (docs/protocol/camera_stream.md). They run whether or not anyone consumes the
+    // frames; `videoLink` false leaves them out (only tests do, to prove they do not change the flight).
+    bool videoLink = true;
+    VideoLinkSpecs videoLinks = defaultVideoLinks();
+    SceneFrameSink* videoSink = nullptr;  // non-owning; null: delivered frames are discarded
     env::WeatherParameters weather;
     Eigen::Quaterniond initialAttitude = Eigen::Quaterniond::Identity();
     Eigen::Vector3d initialAngularRate = Eigen::Vector3d::Zero();
@@ -64,6 +74,7 @@ struct HopScenario {
     TowerModel* tower = nullptr;
     DownlinkModel* downlink = nullptr;  // null when no telemetry sink was given
     TruthSnapshotPublisher* snapshotPublisher = nullptr;  // null when no sink was given
+    std::array<VideoLinkModel*, kVideoLinkCount> videoLinks{};  // by link id; null when videoLink is false
 };
 
 // Builds and initializes the hop: vehicle on the ground at the liftoff point, IMU,

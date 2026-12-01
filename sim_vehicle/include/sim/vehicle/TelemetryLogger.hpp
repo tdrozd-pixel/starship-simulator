@@ -11,6 +11,7 @@
 namespace sim::vehicle {
 
 // Logs truth next to what the flight software believed, for plotting in Python.
+// Columns are only ever appended. Without flight software (drop scenario) its columns are zero.
 class TelemetryLogger final : public Model {
 public:
     TelemetryLogger(std::string name, double rateHz, const HopperDynamics& truth, std::string path);

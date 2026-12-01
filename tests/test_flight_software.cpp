@@ -16,6 +16,7 @@ public:
     void commandActuators(const fsw::ActuatorCommand& value) override { command = value; }
     fsw::GimbalFeedbackSample readGimbalFeedback() override { return gimbal; }
     fsw::EngineFeedbackSample readEngineFeedback() override { return engineFeedback; }
+    fsw::FlapFeedbackSample readFlapFeedback() override { return {}; }
     void publishTelemetry(const fsw::Telemetry& value) override { telemetry = value; }
     void downlink(const uint8_t* packet, std::size_t length) override {
         packets.emplace_back(packet, packet + length);
@@ -205,15 +206,16 @@ TEST_CASE(hop_flight_computer_downlinks_all_periodic_packets_on_cycle_zero) {
     hal.imu.stamp = hal.time;
     computer.tick();
     // No GNSS solution yet: status, config, navigation, guidance, actuators, engine status,
-    // catch status, catch config (the catch packets are also sent in Pad mode).
+    // catch status, catch config (the catch packets are also sent in Pad mode), flap status.
     std::vector<unsigned> apids;
     for (const auto& p : hal.packets) {
         apids.push_back((static_cast<unsigned>(p[0] & 0x07) << 8) | p[1]);
     }
-    CHECK(apids.size() == 8);
+    CHECK(apids.size() == 9);
     CHECK(apids[0] == 0x100 && apids[1] == 0x101 && apids[2] == 0x110 && apids[3] == 0x120 && apids[4] == 0x130);
     CHECK(apids[5] == 0x150);
     CHECK(apids[6] == 0x160 && apids[7] == 0x161);
+    CHECK(apids[8] == 0x131);  // flap_status, queued last
 
     hal.packets.clear();
     hal.time = 0.02;

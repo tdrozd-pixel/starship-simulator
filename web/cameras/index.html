@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Starship Cameras</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect x=%271%27 y=%274%27 width=%2710%27 height=%278%27 fill=%27%2335d7ff%27/%3E%3Cpath d=%27M11 7l4-2v6l-4-2z%27 fill=%27%2335d7ff%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="cameras.css">
+<script type="importmap">{ "imports": { "three": "../vendor/three/three.module.js", "three/addons/": "../vendor/three/addons/" } }</script>
+</head>
+<body>
+<header>
+  <span class="pos">CAMERAS</span>
+  <div id="presets" role="group" aria-label="Camera preset by console position"></div>
+  <button type="button" id="back" hidden title="Back to the grid (Esc)">&#8592; All cameras in view</button>
+  <span class="spacer"></span>
+  <label class="quality">Picture
+    <select id="quality" title="Tallest video picture rendered per tile. Lower it if this device cannot keep up.">
+      <option value="high">540p</option>
+      <option value="medium">360p</option>
+      <option value="low">270p</option>
+    </select>
+  </label>
+  <span id="conn" class="conn" role="status">STARTING</span>
+</header>
+<div id="alert" role="alert" hidden></div>
+<main id="stage">
+  <canvas id="view"></canvas>
+  <div id="tiles"></div>
+  <div id="empty" hidden></div>
+</main>
+<footer>
+  <span class="sim-label">SIMULATED CAMERAS, drawn in this browser from a delayed, lossy video link model. Placements, optics and link numbers are estimates.</span>
+  <span class="sim-label-compact">SIMULATED CAMERAS, estimates</span>
+  <span id="notes"></span>
+  <span id="debug" hidden></span>
+</footer>
+<script type="module" src="main.js"></script>
+</body>
+</html>

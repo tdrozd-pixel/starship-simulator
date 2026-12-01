@@ -1,4 +1,5 @@
-// Headless runner for the hop scenario (Starship V3 Ship, hop to Starbase Pad 2).
+// Headless runner for the hop scenario (Starship V3 Ship, hop to Starbase Pad 2) and the aerodynamic
+// drop test.
 //
 //   sim_cli                         real time
 //   sim_cli --fast                  as fast as possible
@@ -8,7 +9,23 @@
 //   sim_cli --no-gust               remove the wind gust (a 100 m/s eastward one-cosine gust at t = 8 s, 1 s long)
 //   sim_cli --wind-speed 12 --wind-from 0   steady wind, 12 m/s at the ground (1.6x at 1 km) from the north; default: no mean wind
 //   sim_cli --seed 42 --log hop.csv
+//
+// Drop test (component aerodynamics, engines off, no flight software, open-loop flaps, still air unless
+// --wind-speed is given). Flap angles are fold angles [deg], 0 fully extended; a flap list is A (all),
+// FWD,AFT or FWD_L,FWD_R,AFT_L,AFT_R:
+//   sim_cli --scenario drop --fast --flaps 45 --log drop.csv
+//   sim_cli --scenario drop --fast --altitude 5000 --flaps 40,50 --flap-at 10:40,30 --aero-dispersions --seed 7
+//   --altitude M, --end-altitude M          CG height at release and at the end of the run
+//   --alpha DEG, --aero-roll DEG            initial angle of attack (90: belly flop) and aerodynamic roll
+//   --speed M_PER_S                         initial descent speed
+//   --rate P,Q,R                            initial body rates [deg/s]
+//   --mass-case header|landing|hop          then optionally --dry-mass KG, --dry-cg M, --propellant KG,
+//                                           --propellant-cg M
+//   --flaps LIST, --flap-at T:LIST          command from the start, and from time T [s] (repeatable, ascending)
+//   --aero-dispersions                      draw aerodynamic dispersions from the seed (default: nominal)
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +36,7 @@
 
 #include "fsw/HopFlightComputer.hpp"
 #include "sim/core/Pacer.hpp"
+#include "sim/vehicle/DropScenario.hpp"
 #include "sim/vehicle/HopScenario.hpp"
 
 namespace {
@@ -27,7 +45,135 @@ void printUsage() {
     std::puts(
         "usage: sim_cli [--fast] [--time-scale X] [--max-time S] [--seed N]\n"
         "               [--ideal-sensors] [--landing pad|catch] [--no-gust]\n"
-        "               [--wind-speed M_PER_S] [--wind-from DEG] [--log FILE.csv]");
+        "               [--wind-speed M_PER_S] [--wind-from DEG] [--log FILE.csv]\n"
+        "       sim_cli --scenario drop [--fast] [--time-scale X] [--max-time S] [--seed N]\n"
+        "               [--altitude M] [--end-altitude M] [--alpha DEG] [--aero-roll DEG] [--speed M_PER_S]\n"
+        "               [--rate P,Q,R] [--mass-case header|landing|hop] [--dry-mass KG] [--dry-cg M]\n"
+        "               [--propellant KG] [--propellant-cg M] [--flaps LIST] [--flap-at T:LIST]...\n"
+        "               [--aero-dispersions] [--wind-speed M_PER_S] [--wind-from DEG] [--log FILE.csv]\n"
+        "       flap LIST (fold angles, deg): A | FWD,AFT | FWD_L,FWD_R,AFT_L,AFT_R");
+}
+
+constexpr double kDeg = std::numbers::pi / 180.0;  // [rad/deg]
+
+// A whole string as a number (std::stod accepts trailing text).
+double parseNumber(const std::string& text) {
+    std::size_t used = 0;
+    const double value = std::stod(text, &used);
+    if (used != text.size() || !std::isfinite(value)) {
+        throw std::invalid_argument("not a number: " + text);
+    }
+    return value;
+}
+
+std::vector<double> parseList(const std::string& text) {
+    std::vector<double> values;
+    std::size_t start = 0;
+    while (true) {
+        const std::size_t comma = text.find(',', start);
+        values.push_back(parseNumber(text.substr(start, comma == std::string::npos ? comma : comma - start)));
+        if (comma == std::string::npos) {
+            return values;
+        }
+        start = comma + 1;
+    }
+}
+
+sim::vehicle::FlapCommand parseFlaps(const std::string& text) {
+    const std::vector<double> v = parseList(text);
+    if (v.size() == 1) {
+        return {v[0] * kDeg, v[0] * kDeg, v[0] * kDeg, v[0] * kDeg};
+    }
+    if (v.size() == 2) {
+        return {v[0] * kDeg, v[0] * kDeg, v[1] * kDeg, v[1] * kDeg};
+    }
+    if (v.size() == 4) {
+        return {v[0] * kDeg, v[1] * kDeg, v[2] * kDeg, v[3] * kDeg};
+    }
+    throw std::invalid_argument("a flap list has 1, 2 or 4 angles: " + text);
+}
+
+// Steady wind profile: windSpeed at the ground, 1.6x at 1 km, 3x at 10 km, blowing from windFrom [deg].
+sim::env::WindProfile steadyWind(double windSpeed, double windFrom) {
+    const double pi = std::numbers::pi;
+    const double k = windSpeed / 5.0;
+    const Eigen::Vector3d dir(-std::sin(windFrom * pi / 180.0), -std::cos(windFrom * pi / 180.0), 0.0);
+    return sim::env::WindProfile(std::vector<sim::env::WindProfilePoint>{
+        {0.0, 5.0 * k * dir}, {1000.0, 8.0 * k * dir}, {10000.0, 15.0 * k * dir}});
+}
+
+// Runs the drop test and prints what happened (statistics sampled at 1 kHz, reporting only).
+void runDrop(const sim::vehicle::DropScenarioOptions& options, const sim::PacerOptions& pacer) {
+    auto scenario = sim::vehicle::buildDropScenario(options);
+    const sim::vehicle::HopperDynamics& vehicle = *scenario.vehicle;
+    const sim::vehicle::HopperParams& params = vehicle.params();
+    std::printf("%s\n", params.name);
+    std::printf("Drop test: seed %llu, mass case %s, mass %.1f t, CG %.2f m above base, %s aerodynamics, %s\n",
+                static_cast<unsigned long long>(options.seed), options.massCase.name.c_str(), vehicle.mass() / 1000.0,
+                vehicle.massProperties().cgHeight, options.disperseAero ? "dispersed" : "nominal",
+                pacer.realtime ? "real-time pacing" : "unpaced");
+
+    double minAlpha = 1e9;
+    double maxAlpha = -1e9;
+    double maxRoll = 0.0;
+    double maxRate = 0.0;
+    double maxAirspeed = 0.0;
+    double maxMach = 0.0;
+    bool outsideValidity = false;
+    std::array<double, sim::vehicle::aero::kFlapCount> maxHinge = {};
+    // Samples the loads of the latest prepare(); skipped before the first step.
+    auto sample = [&]() {
+        if (scenario.sim->stepCount() == 0) {
+            return;
+        }
+        const auto& loads = vehicle.aeroOutput();
+        const double speed = vehicle.state().velocity.norm();
+        maxAirspeed = std::max(maxAirspeed, speed);
+        maxMach = std::max(maxMach, loads.mach);
+        outsideValidity = outsideValidity || loads.outsideValidity;
+        maxRate = std::max(maxRate, vehicle.state().angularRate.norm());
+        // Angles mean nothing while the vehicle has hardly started to fall.
+        if (loads.dynamicPressure > 100.0) {
+            minAlpha = std::min(minAlpha, loads.angleOfAttack);
+            maxAlpha = std::max(maxAlpha, loads.angleOfAttack);
+            maxRoll = std::max(maxRoll, std::abs(loads.aeroRoll));
+        }
+        for (int i = 0; i < sim::vehicle::aero::kFlapCount; ++i) {
+            if (std::abs(loads.hingeMoment[i]) > std::abs(maxHinge[i])) {
+                maxHinge[i] = loads.hingeMoment[i];
+            }
+        }
+    };
+    const sim::PacerStats stats = sim::runPaced(*scenario.sim, pacer, [&]() {
+        sample();
+        return scenario.finished();
+    });
+
+    const auto& s = vehicle.state();
+    const auto& loads = vehicle.aeroOutput();
+    const double tilt = std::acos(std::clamp((s.attitude * Eigen::Vector3d::UnitZ()).z(), -1.0, 1.0));
+    std::printf("\nEnd                 : t=%.2f s, CG %.1f m (%s)\n", scenario.sim->time(), s.position.z(),
+                scenario.finished() ? "reached the end altitude or the ground" : "time limit");
+    std::printf("Final velocity      : east %+.2f, north %+.2f, up %+.2f m/s\n", s.velocity.x(), s.velocity.y(),
+                s.velocity.z());
+    std::printf("Final attitude      : alpha %.2f deg, aero roll %.2f deg, nose %.2f deg from vertical\n",
+                loads.angleOfAttack / kDeg, loads.aeroRoll / kDeg, tilt / kDeg);
+    std::printf("Final body rates    : %+.2f, %+.2f, %+.2f deg/s\n", s.angularRate.x() / kDeg,
+                s.angularRate.y() / kDeg, s.angularRate.z() / kDeg);
+    if (minAlpha <= maxAlpha) {
+        std::printf("Alpha range         : %.2f to %.2f deg, max |aero roll| %.2f deg (q > 100 Pa)\n",
+                    minAlpha / kDeg, maxAlpha / kDeg, maxRoll / kDeg);
+    }
+    std::printf("Max body rate       : %.2f deg/s\n", maxRate / kDeg);
+    std::printf("Max CG speed        : %.2f m/s, max Mach %.3f%s\n", maxAirspeed, maxMach,
+                outsideValidity ? " (outside the model's validity)" : "");
+    std::printf("Peak hinge moments  : fwd L %+.1f, fwd R %+.1f, aft L %+.1f, aft R %+.1f kN m (+ toward folding)\n",
+                maxHinge[0] / 1e3, maxHinge[1] / 1e3, maxHinge[2] / 1e3, maxHinge[3] / 1e3);
+    std::printf("Sim time / wall time: %.2f s / %.3f s (%.1fx real time)\n", stats.simTime, stats.wallTime,
+                stats.speedFactor());
+    if (!options.logPath.empty()) {
+        std::printf("Log written to      : %s\n", options.logPath.c_str());
+    }
 }
 
 
@@ -69,6 +215,15 @@ int main(int argc, char** argv) {
     pacer.maxSimTime = 200.0;
     double windSpeed = -1.0;  // [m/s] ground wind speed, negative: the default profile
     double windFrom = 270.0;  // [deg] meteorological direction the wind comes from (0 north, 90 east)
+    std::string scenarioName = "hop";
+    sim::vehicle::DropScenarioOptions drop;
+    std::string hopOnlyArgument;   // last argument that only the hop takes
+    std::string dropOnlyArgument;  // last argument that only the drop test takes
+    // Mass case overrides, applied after the named case so the argument order does not matter.
+    double dryMass = -1.0;
+    double dryCg = -1.0;
+    double propellant = -1.0;
+    double propellantCg = -1.0;
 
     try {
         for (int i = 1; i < argc; ++i) {
@@ -79,7 +234,67 @@ int main(int argc, char** argv) {
                 }
                 return argv[++i];
             };
-            if (arg == "--fast") {
+            if (arg == "--ideal-sensors" || arg == "--landing" || arg == "--no-gust") {
+                hopOnlyArgument = arg;
+            }
+            auto dropOnly = [&]() {
+                dropOnlyArgument = arg;
+                return next();
+            };
+            if (arg == "--scenario") {
+                scenarioName = next();
+                if (scenarioName != "hop" && scenarioName != "drop") {
+                    throw std::invalid_argument("--scenario must be hop or drop");
+                }
+            } else if (arg == "--altitude") {
+                drop.altitude = parseNumber(dropOnly());
+            } else if (arg == "--end-altitude") {
+                drop.endAltitude = parseNumber(dropOnly());
+            } else if (arg == "--alpha") {
+                drop.angleOfAttack = parseNumber(dropOnly()) * kDeg;
+            } else if (arg == "--aero-roll") {
+                drop.aeroRoll = parseNumber(dropOnly()) * kDeg;
+            } else if (arg == "--speed") {
+                drop.descentSpeed = parseNumber(dropOnly());
+            } else if (arg == "--rate") {
+                const std::vector<double> rate = parseList(dropOnly());
+                if (rate.size() != 3) {
+                    throw std::invalid_argument("--rate takes P,Q,R");
+                }
+                drop.angularRate = Eigen::Vector3d(rate[0], rate[1], rate[2]) * kDeg;
+            } else if (arg == "--mass-case") {
+                const std::string name = dropOnly();
+                if (name == "header") {
+                    drop.massCase = sim::vehicle::headerDropMassCase();
+                } else if (name == "landing") {
+                    drop.massCase = sim::vehicle::landingDropMassCase();
+                } else if (name == "hop") {
+                    drop.massCase = sim::vehicle::hopDropMassCase();
+                } else {
+                    throw std::invalid_argument("--mass-case must be header, landing or hop");
+                }
+            } else if (arg == "--dry-mass") {
+                dryMass = parseNumber(dropOnly());
+            } else if (arg == "--dry-cg") {
+                dryCg = parseNumber(dropOnly());
+            } else if (arg == "--propellant") {
+                propellant = parseNumber(dropOnly());
+            } else if (arg == "--propellant-cg") {
+                propellantCg = parseNumber(dropOnly());
+            } else if (arg == "--flaps") {
+                drop.flapAngle = parseFlaps(dropOnly());
+            } else if (arg == "--flap-at") {
+                const std::string point = dropOnly();
+                const std::size_t colon = point.find(':');
+                if (colon == std::string::npos) {
+                    throw std::invalid_argument("--flap-at takes T:LIST");
+                }
+                drop.flapScript.push_back(
+                    {parseNumber(point.substr(0, colon)), parseFlaps(point.substr(colon + 1))});
+            } else if (arg == "--aero-dispersions") {
+                dropOnlyArgument = arg;
+                drop.disperseAero = true;
+            } else if (arg == "--fast") {
                 pacer.realtime = false;
             } else if (arg == "--time-scale") {
                 pacer.timeScale = std::stod(next());
@@ -114,13 +329,38 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (scenarioName == "drop") {
+            if (!hopOnlyArgument.empty()) {
+                throw std::invalid_argument(hopOnlyArgument + " does not apply to the drop test");
+            }
+            drop.seed = options.seed;
+            drop.logPath = options.logPath;
+            if (windSpeed >= 0.0) {
+                drop.weather.profile = steadyWind(windSpeed, windFrom);
+            }
+            if (dryMass >= 0.0) {
+                drop.massCase.dryMass = dryMass;
+            }
+            if (dryCg >= 0.0) {
+                drop.massCase.dryCgHeight = dryCg;
+            }
+            if (propellant >= 0.0) {
+                drop.massCase.propellant = propellant;
+            }
+            if (propellantCg >= 0.0) {
+                drop.massCase.propellantCgHeight = propellantCg;
+            }
+            if (dryMass >= 0.0 || dryCg >= 0.0 || propellant >= 0.0 || propellantCg >= 0.0) {
+                drop.massCase.name += " (modified)";
+            }
+            runDrop(drop, pacer);
+            return EXIT_SUCCESS;
+        }
+        if (!dropOnlyArgument.empty()) {
+            throw std::invalid_argument(dropOnlyArgument + " needs --scenario drop");
+        }
         if (windSpeed >= 0.0) {
-            // Steady wind profile: windSpeed at the ground, 1.6x at 1 km, 3x at 10 km (the default has no mean wind).
-            const double pi = std::numbers::pi;
-            const double k = windSpeed / 5.0;
-            const Eigen::Vector3d dir(-std::sin(windFrom * pi / 180.0), -std::cos(windFrom * pi / 180.0), 0.0);
-            options.weather.profile = sim::env::WindProfile(std::vector<sim::env::WindProfilePoint>{
-                {0.0, 5.0 * k * dir}, {1000.0, 8.0 * k * dir}, {10000.0, 15.0 * k * dir}});
+            options.weather.profile = steadyWind(windSpeed, windFrom);
         }
         auto scenario = sim::vehicle::buildHopScenario(options);
         std::printf("%s, target %s\n", options.vehicle.name, options.site.name);

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera Lab (truth-fed dev tool)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="lab.css">
+<script type="importmap">{ "imports": { "three": "../vendor/three/three.module.js", "three/addons/": "../vendor/three/addons/" } }</script>
+</head>
+<body>
+<header>
+  <strong>CAMERA LAB: DEVELOPMENT TOOL FED BY SIMULATION TRUTH. NOT A CONSOLE VIEW.</strong>
+  <span id="conn">starting</span>
+</header>
+<nav>
+  <fieldset>
+    <legend>Cameras</legend>
+    <div id="presets"></div>
+    <div id="camera-list"></div>
+  </fieldset>
+  <fieldset>
+    <legend>Run</legend>
+    <div class="row">
+      <button id="btn-live">Live</button>
+      <button id="btn-pause">Hold</button>
+      <button id="btn-restart">Restart run</button>
+    </div>
+    <input id="scrub" type="range" min="0" max="0" value="0" aria-label="Recorded sim time">
+    <div id="time">no data</div>
+  </fieldset>
+  <fieldset>
+    <legend>Picture</legend>
+    <label><input type="checkbox" id="opt-plumes" checked> Plume effects</label>
+    <label><input type="checkbox" id="opt-sensor" checked> Camera sensor pass</label>
+    <label>Link quality <input id="quality" type="range" min="0" max="100" value="100"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Cost</legend>
+    <button id="btn-measure">Measure render cost</button>
+    <div id="cost">-</div>
+  </fieldset>
+  <div id="notes"></div>
+</nav>
+<main id="stage">
+  <canvas id="view"></canvas>
+  <div id="labels"></div>
+</main>
+<script type="module" src="lab.js"></script>
+</body>
+</html>

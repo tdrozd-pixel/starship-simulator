@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
@@ -10,12 +12,14 @@
 #include "sim/env/Weather.hpp"
 #include "sim/vehicle/HopperParams.hpp"
 #include "sim/vehicle/Messages.hpp"
+#include "sim/vehicle/aero/ComponentAero.hpp"
 
 namespace sim::vehicle {
 
 using EngineVector = Eigen::Matrix<double, kEngineCount, 1>;  // all six engines
 using EngineGimbals = Eigen::Matrix<double, 2, kSeaLevelEngineCount>;  // sea-level engines; row 0 pitch, row 1 yaw [rad]
 using EngineState = fsw::EngineState;
+using FlapVector = Eigen::Matrix<double, aero::kFlapCount, 1>;  // order: fwd L, fwd R, aft L, aft R
 
 // Frames: local ENU world frame (z up), body frame with +z along the vehicle
 // axis toward the nose. q rotates body vectors into the world frame.
@@ -29,6 +33,7 @@ struct HopperState {
     double propellantMass = 0.0;                               // [kg]
     EngineVector throttle = EngineVector::Zero();              // actual, per engine (0..2 SL, 3..5 RVac)
     EngineGimbals gimbal = EngineGimbals::Zero();              // actual, per sea-level engine [rad]
+    FlapVector flapAngle = FlapVector::Zero();                 // actual fold angle [rad], 0 fully extended
 };
 
 struct HopperDeriv {
@@ -39,6 +44,7 @@ struct HopperDeriv {
     double propellantMassDot = 0.0;
     EngineVector throttleDot = EngineVector::Zero();
     EngineGimbals gimbalDot = EngineGimbals::Zero();
+    FlapVector flapDot = FlapVector::Zero();  // [rad/s]
 };
 
 HopperDeriv operator+(const HopperDeriv& a, const HopperDeriv& b);
@@ -72,8 +78,9 @@ HopperMassProperties hopperMassProperties(const HopperParams& params);
 // TODO(phase 7, item 40): structural damage). Actuators and propellant keep integrating.
 enum class Constraint { Free, HeldByArms, Crashed };
 
-// 6DOF rigid body with three gimbaled sea-level engines and three fixed Raptor Vacuums,
-// per-engine throttle and gimbal actuator dynamics, placeholder aerodynamics, and a simple ground contact.
+// 6DOF rigid body with three gimbaled sea-level engines and three fixed Raptor Vacuums, per-engine
+// throttle and gimbal actuator dynamics, four flap actuators, aerodynamics selected by
+// HopperParams::aeroModel, and a simple ground contact.
 // TODO(phase 1, item 7): variable-mass terms (Idot, CG motion, jet damping).
 class HopperDynamics final : public ContinuousSystem {
 public:
@@ -98,6 +105,13 @@ public:
     Eigen::Vector2d meanGimbal() const { return x_.gimbal.rowwise().mean(); }
     Eigen::Vector3d accelerationWorld() const { return lastDeriv_.velocityDot; }
     Eigen::Vector3d specificForceBody() const;  // what an ideal accelerometer at the CG reads
+    // Actual flap angles are state().flapAngle. Actual flap rates from the latest prepare() [rad/s].
+    FlapVector flapRate() const { return lastDeriv_.flapDot; }
+    // Aerodynamic loads and flight condition at the state of the latest prepare() (RK4 substages
+    // never write it); all zero before the first one. With SimpleDrag the force, moment, angles,
+    // Mach, dynamic pressure and validity flag are filled and the hinge moments are zero (no flap
+    // model).
+    const aero::AeroOutput& aeroOutput() const { return aeroOutput_; }
     // A point given in the body frame relative to the base, in world coordinates.
     Eigen::Vector3d pointWorld(const Eigen::Vector3d& bodyFromBase) const;
     Eigen::Vector3d pointVelocityWorld(const Eigen::Vector3d& bodyFromBase) const;
@@ -129,7 +143,9 @@ public:
                                   const Eigen::Quaterniond& attitude);
 
 private:
-    HopperDeriv derivatives(const HopperState& x, const ActuatorCommandMsg& u) const;
+    // `aeroOut`, when not null, receives the aerodynamic loads of this evaluation.
+    HopperDeriv derivatives(const HopperState& x, const ActuatorCommandMsg& u,
+                            aero::AeroOutput* aeroOut = nullptr) const;
     Eigen::Matrix3d inertia(double propellantMass) const;
     Eigen::Vector3d pinBody(int i) const {
         return Eigen::Vector3d(0.0, i == 0 ? params_.catchPinOffset : -params_.catchPinOffset, params_.catchPinHeight);
@@ -151,6 +167,8 @@ private:
     double maxAmbientPressure_[kEngineCount] = {}; // [Pa] start inhibit above this
     HopperState x_;
     HopperDeriv lastDeriv_;
+    std::unique_ptr<const aero::AeroModel> componentAero_;  // null with SimpleDrag
+    aero::AeroOutput aeroOutput_;                           // from prepare() only
     env::StandardAtmosphere1976 atmosphere_;
     env::UniformGravity gravity_;
     env::WeatherSample weather_;

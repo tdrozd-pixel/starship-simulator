@@ -75,6 +75,9 @@ void TruthSnapshotPublisher::fill(TruthSnapshot& s, uint64_t step, double simTim
         s.engineGimbalPitch[i] = x.gimbal(0, i);
         s.engineGimbalYaw[i] = x.gimbal(1, i);
     }
+    for (int i = 0; i < aero::kFlapCount; ++i) {
+        s.flapAngle[i] = x.flapAngle[i];
+    }
 }
 
 }  // namespace sim::vehicle

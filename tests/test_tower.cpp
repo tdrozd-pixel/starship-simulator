@@ -13,7 +13,7 @@ TEST_CASE(tower_params_seat_geometry) {
     const auto seat = tower.seatPointEnu(vehicle);
     CHECK_NEAR(seat.north, 0.0, 1e-9);
     CHECK_NEAR(seat.east, 42.04, 0.02);
-    CHECK_NEAR(seat.baseAltitude, 44.25, 1e-9);
+    CHECK_NEAR(seat.baseAltitude, 36.65, 1e-9);
     sim::vehicle::TowerParams skew;
     skew.approachSide[0] = -0.8;
     skew.approachSide[1] = -0.6;
@@ -333,7 +333,7 @@ TEST_CASE(tower_scenario_fills_catch_config) {
     // The config is private to the flight computer; check the sim side of the wiring through the tower.
     auto scenario = buildHopScenario(options);
     CHECK_NEAR(scenario.tower->seat().east, seat.east, 1e-12);
-    CHECK_NEAR(scenario.tower->seat().baseAltitude, 44.25, 1e-9);
+    CHECK_NEAR(scenario.tower->seat().baseAltitude, 36.65, 1e-9);
     options.tower.approachSide[0] = -0.8;
     options.tower.approachSide[1] = -0.6;
     CHECK_THROWS(buildHopScenario(options));

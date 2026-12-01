@@ -124,6 +124,7 @@ TEST_CASE(ground_decoder_round_trip_every_packet) {
         {tm::kGnssApid, tm::kGnssUserDataLength, [](std::uint8_t* u) { tm::encode(tm::Gnss{}, u); }},
         {tm::kCatchStatusApid, tm::kCatchStatusUserDataLength, [](std::uint8_t* u) { tm::encode(tm::CatchStatus{}, u); }},
         {tm::kCatchConfigApid, tm::kCatchConfigUserDataLength, [](std::uint8_t* u) { tm::encode(tm::CatchConfig{}, u); }},
+        {tm::kFlapStatusApid, tm::kFlapStatusUserDataLength, [](std::uint8_t* u) { tm::encode(tm::FlapStatus{}, u); }},
     }};
     std::uint32_t lcg = 12345U;
     for (const Case& c : cases) {

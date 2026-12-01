@@ -4,6 +4,7 @@
 #include "TestFramework.hpp"
 #include "sim/core/Pacer.hpp"
 #include "sim/vehicle/HopScenario.hpp"
+#include "sim/vehicle/TruthSnapshotPublisher.hpp"
 #include "sim/vehicle/TruthSnapshot.hpp"
 
 namespace {
@@ -87,6 +88,11 @@ TEST_CASE(publisher_fields_match_truth) {
     const double q = std::sqrt(s.attitude[0] * s.attitude[0] + s.attitude[1] * s.attitude[1] +
                                s.attitude[2] * s.attitude[2] + s.attitude[3] * s.attitude[3]);
     CHECK_NEAR(q, 1.0, 1e-6);
+    // The hop does not command the flaps: actual angles, here the default.
+    for (int i = 0; i < sim::vehicle::aero::kFlapCount; ++i) {
+        CHECK(s.flapAngle[i] == x.flapAngle[i]);
+        CHECK_NEAR(s.flapAngle[i], vehicle.params().flapDefaultAngle, 1e-12);
+    }
     CHECK((s.flags & sim::vehicle::kSnapTouchdown) != 0);
     CHECK((s.flags & sim::vehicle::kSnapHalted) == 0);
     CHECK(s.runId == 0);
@@ -100,6 +106,53 @@ TEST_CASE(publisher_fields_match_truth) {
         }
     }
     CHECK(sawEngine);
+}
+
+TEST_CASE(publisher_reports_actual_flap_angles) {
+    // Four distinct angles away from the default, each flap still moving toward a different
+    // command: the snapshot must carry the actual angles.
+    namespace vehicle = sim::vehicle;
+    constexpr double kDeg = vehicle::kDegToRad;
+    const vehicle::HopperParams params;
+    vehicle::HopperState initial =
+        vehicle::HopperDynamics::stateOnPad(params, Eigen::Vector3d::Zero(), Eigen::Quaterniond::Identity());
+    const double start[vehicle::aero::kFlapCount] = {10.0 * kDeg, 25.0 * kDeg, 60.0 * kDeg, 78.0 * kDeg};
+    const double target[vehicle::aero::kFlapCount] = {70.0 * kDeg, 5.0 * kDeg, 20.0 * kDeg, 40.0 * kDeg};
+    const double direction[vehicle::aero::kFlapCount] = {1.0, -1.0, -1.0, -1.0};
+    for (int i = 0; i < vehicle::aero::kFlapCount; ++i) {
+        initial.flapAngle[i] = start[i];
+    }
+    sim::Simulation simulation{sim::SimConfig{1000.0, 1}};
+    auto& dynamics = simulation.emplaceSystem<vehicle::HopperDynamics>(params, initial);
+    VectorSink sink;
+    auto& publisher =
+        simulation.scheduler().emplace<vehicle::TruthSnapshotPublisher>("truth", 100.0, dynamics, sink);
+    simulation.initialize();
+    vehicle::ActuatorCommandMsg command;
+    command.flapsCommanded = true;
+    for (int i = 0; i < vehicle::aero::kFlapCount; ++i) {
+        command.flapAngle[i] = target[i];
+    }
+    simulation.bus()
+        .channel<vehicle::ActuatorCommandMsg>(vehicle::channels::kActuatorCmd)
+        .publish(command, 0.0);
+    for (int step = 0; step < 101; ++step) {
+        simulation.step();
+    }
+    publisher.publishFinal(simulation.stepCount(), simulation.time());
+
+    // The last periodic snapshot (step 100, before that step integrates) and the final one.
+    CHECK(sink.snapshots.size() == 12);
+    const TruthSnapshot& periodic = sink.snapshots[sink.snapshots.size() - 2];
+    const TruthSnapshot& last = sink.snapshots.back();
+    for (int i = 0; i < vehicle::aero::kFlapCount; ++i) {
+        const double actual = dynamics.state().flapAngle[i];
+        // Still slewing at the rate limit, well away from the command.
+        CHECK_NEAR(actual, start[i] + direction[i] * params.flapRateLimit * 0.101, 1e-9);
+        CHECK(std::abs(actual - target[i]) > 5.0 * kDeg);
+        CHECK(last.flapAngle[i] == actual);
+        CHECK_NEAR(periodic.flapAngle[i], start[i] + direction[i] * params.flapRateLimit * 0.100, 1e-9);
+    }
 }
 
 TEST_CASE(publisher_does_not_change_flight) {

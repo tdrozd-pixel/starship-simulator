@@ -2,27 +2,15 @@
 
 #include <bit>
 
+#include "ByteOrder.hpp"
+
 namespace sim::server {
 namespace {
 
-void putU16(uint8_t* p, uint16_t v) {
-    p[0] = static_cast<uint8_t>(v & 0xFFu);
-    p[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
-}
-
-void putU32(uint8_t* p, uint32_t v) {
-    for (int i = 0; i < 4; ++i) {
-        p[i] = static_cast<uint8_t>((v >> (8 * i)) & 0xFFu);
-    }
-}
-
-void putU64(uint8_t* p, uint64_t v) {
-    for (int i = 0; i < 8; ++i) {
-        p[i] = static_cast<uint8_t>((v >> (8 * i)) & 0xFFu);
-    }
-}
-
-void putF64(uint8_t* p, double v) { putU64(p, std::bit_cast<uint64_t>(v)); }
+using wire::putF64;
+using wire::putU16;
+using wire::putU32;
+using wire::putU64;
 
 uint16_t getU16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
 
@@ -89,6 +77,9 @@ void encodeSnapshot(const vehicle::TruthSnapshot& s, WireSnapshot& out) noexcept
     }
     putU32(b + kOffTowerState, s.towerState);
     putU32(b + kOffCatchResult, s.catchResult);
+    for (std::size_t i = 0; i < vehicle::aero::kFlapCount; ++i) {
+        putF64(b + kOffFlapAngle + 8 * i, s.flapAngle[i]);
+    }
 }
 
 bool decodeSnapshot(const uint8_t* b, std::size_t size, vehicle::TruthSnapshot& s) {
@@ -134,6 +125,9 @@ bool decodeSnapshot(const uint8_t* b, std::size_t size, vehicle::TruthSnapshot& 
     }
     s.towerState = getU32(b + kOffTowerState);
     s.catchResult = getU32(b + kOffCatchResult);
+    for (std::size_t i = 0; i < vehicle::aero::kFlapCount; ++i) {
+        s.flapAngle[i] = getF64(b + kOffFlapAngle + 8 * i);
+    }
     return true;
 }
 

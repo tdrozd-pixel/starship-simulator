@@ -10,6 +10,7 @@ namespace sim::vehicle {
 
 static_assert(kEngineCount == fsw::kEngineCount && kSeaLevelEngineCount == fsw::kSeaLevelEngineCount,
               "flight software and vehicle disagree on engine count");
+static_assert(aero::kFlapCount == fsw::kFlapCount, "flight software and vehicle disagree on flap count");
 
 struct ImuMsg {
     Eigen::Vector3d specificForce = Eigen::Vector3d::Zero();  // body [m/s^2]
@@ -41,6 +42,12 @@ struct GimbalFeedbackMsg {
     double yaw[kSeaLevelEngineCount] = {};    // measured, about body y [rad]
 };
 
+// Measured flap fold angles. Order: fwd L, fwd R, aft L, aft R.
+struct FlapFeedbackMsg {
+    bool valid[aero::kFlapCount] = {};
+    double angle[aero::kFlapCount] = {};  // measured [rad], 0 fully extended
+};
+
 // Measured engine throttle and controller state, all six engines.
 struct EngineFeedbackMsg {
     bool valid[kEngineCount] = {};
@@ -62,6 +69,11 @@ struct GimbalCommandMsg {
 struct ActuatorCommandMsg {
     EngineCommandMsg engines[kEngineCount];
     GimbalCommandMsg gimbals[kSeaLevelEngineCount];
+    // While false the flaps hold HopperParams::flapDefaultAngle and flapAngle is ignored.
+    bool flapsCommanded = false;
+    // Commanded fold angle [rad], 0 fully extended. Order: fwd L, fwd R, aft L, aft R
+    // (aero::kFlapFwdL ... aero::kFlapAftR).
+    double flapAngle[aero::kFlapCount] = {};
 };
 
 using FswTelemetryMsg = fsw::Telemetry;
@@ -72,6 +84,7 @@ inline constexpr const char* kAltimeter = "sensors/radar_altimeter";
 inline constexpr const char* kGnss = "sensors/gnss";
 inline constexpr const char* kGimbalFeedback = "sensors/gimbal_feedback";
 inline constexpr const char* kEngineFeedback = "sensors/engine_feedback";
+inline constexpr const char* kFlapFeedback = "sensors/flap_feedback";
 inline constexpr const char* kActuatorCmd = "fsw/actuator_cmd";
 inline constexpr const char* kFswTelemetry = "fsw/telemetry";
 }  // namespace channels

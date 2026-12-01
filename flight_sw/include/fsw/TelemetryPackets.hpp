@@ -46,6 +46,23 @@ inline void putF64(uint8_t* p, double v) {
 
 }  // namespace detail
 
+// Record flap_position, 12 bytes: Per-flap commanded and measured fold angle in the flap status packet. Fold angle 0 is fully extended; positive folds toward the leeward side.
+constexpr std::size_t kFlapPositionSize = 12;  // [bytes]
+struct FlapPosition {
+    bool valid{};  // flap position sensor reading is valid
+    float command{};  // [rad] fold angle command of the flight computer; 0 and meaningless while the packet's `commanded` is false
+    float angle{};  // [rad] actual fold angle, measured by the flap position sensor (not the command); 0 while `valid` is false
+};
+
+// Writes the 12-byte record at `out`; pad bytes are zeroed.
+inline void encode(const FlapPosition& p, uint8_t* out) {
+    std::memset(out, 0, kFlapPositionSize);
+    detail::putU8(out + 0, static_cast<uint8_t>(p.valid ? 1U : 0U));
+    // pad: 3 zero byte(s) at offset 1
+    detail::putF32(out + 4, p.command);
+    detail::putF32(out + 8, p.angle);
+}
+
 // Record gnc_engine, 16 bytes: Per-engine command in the guidance and control packet.
 constexpr std::size_t kGncEngineSize = 16;  // [bytes]
 struct GncEngine {
@@ -412,6 +429,25 @@ inline void encode(const CatchConfig& p, uint8_t* out) {
     detail::putF32(out + 68, p.windowAlong);
     detail::putF32(out + 72, p.windowSink);
     detail::putF32(out + 76, p.windowTilt);
+}
+
+// 0x131 Flap status: Body flap commands and measured positions from the flap position sensors (`FlapFeedbackModel`). The hop flight software does not command the flaps, so `commanded` is false and the vehicle holds them at its default angle. No alarm limits: there is no sourced value for them.
+constexpr uint16_t kFlapStatusApid = 0x131;
+constexpr std::size_t kFlapStatusUserDataLength = 52;  // [bytes]
+constexpr uint32_t kFlapStatusPeriodCycles = 10;  // [flight computer cycles at 100 Hz] 10 Hz
+struct FlapStatus {
+    bool commanded{};  // the flight computer is commanding the flaps; false: the vehicle holds its default angle and the `command` fields mean nothing
+    std::array<FlapPosition, 4> flaps{};  // per flap: forward left, forward right, aft left, aft right
+};
+
+// Writes the 52 bytes of user data at `out`; pad bytes are zeroed.
+inline void encode(const FlapStatus& p, uint8_t* out) {
+    std::memset(out, 0, kFlapStatusUserDataLength);
+    detail::putU8(out + 0, static_cast<uint8_t>(p.commanded ? 1U : 0U));
+    // pad: 3 zero byte(s) at offset 1
+    for (std::size_t i = 0; i < 4; ++i) {
+        encode(p.flaps[i], out + 4 + 12 * i);
+    }
 }
 
 }  // namespace fsw::telemetry

@@ -4,9 +4,11 @@ Status: plan only, nothing built. Produced by a read-only planning agent. Tags: 
 
 ## 0. Findings and decisions that block the plan
 
+**Decision (accepted by the owner): truth stream v4 is a small append to v3**, four `f64` actual flap angles (frame 296 to 328 bytes, see [aero_component_model_plan.md](aero_component_model_plan.md), slice D). The record-based redesign this plan describes is **v5**.
+
 1. **CesiumJS versus three.js (decision updated: external network services are allowed).** The planner first recommended dropping CesiumJS because its globe and terrain come from Cesium ion, a network service, and the repo assumed no external network at runtime. The user has since said external services are fine, so that reason no longer holds. The other reasons still do: the repo vendors three.js with no build step; Cesium's atmosphere, depth handling and camera would fight the custom atmosphere, plumes, two-layer depth and console camera panels this plan needs; and its tiles need a Cesium ion account and token. Recommendation [J]: stay on vendored three.js 0.180.0 (WebGL2) with a thin custom globe, and use the network only as an optional online imagery/terrain source for the tile tier (section 2), with the baked offline tiles as the fallback so a LAN session without internet still works. Revisit Cesium only if the custom tile tier proves too costly. The "Rendering plan" in `docs/architecture.md` still names Cesium as a candidate and should be updated when this is confirmed.
 2. **The stream is a flat ENU frame about the pad** (`docs/protocol/truth_stream.md`, "Frames and units"; `LaunchSite` in `HopperParams.hpp:130`). Ascent and orbit need ECEF dynamics (build item 2), but rendering does not have to wait: the ENU frame is the exact tangent plane at the pad (`Geodesy.hpp`, `LocalTangentFrame`), so with the site geodetic coordinates in `hello` the client can place today's hop on a real Earth.
-3. **The wire format is hard-wired to one Ship with six engines.** `protocol.js` has `SNAPSHOT_SIZE = 296` and six-element arrays, `engineLayout.js` has `ENGINE_COUNT = 6`, `vehicleView.js` builds one vehicle. Booster, stack and tower need per-vehicle records (section 6).
+3. **The wire format is hard-wired to one Ship with six engines.** `protocol.js` has a fixed `SNAPSHOT_SIZE` (328 since v4) and six-element engine arrays, `engineLayout.js` has `ENGINE_COUNT = 6`, `vehicleView.js` builds one vehicle. Booster, stack and tower need per-vehicle records (section 6).
 4. **three.js 180 facts, checked in the vendored source:**
    - `logarithmicDepthBuffer` exists. `reversedDepthBuffer` exists but needs `EXT_clip_control`, which is not universal, so do not rely on it.
    - `modelViewMatrix` is computed on the CPU in doubles (`three.module.js:16847`). `InstancedMesh.instanceMatrix` is a `Float32Array` (`three.core.js:25644`).
@@ -46,7 +48,7 @@ Use ECEF doubles on the wire and an Earth-fixed render world with an explicit fl
 - **Earth shape.** Use the WGS-84 ellipsoid (a = 6378137 m, f = 1/298.257223563, from `Geodesy.hpp`) as an anisotropically scaled sphere, so heights match GNSS and the stream. Pad ellipsoidal height is -22 m.
 - **Atmosphere sphere.** Hillaire's model assumes a sphere. Use the osculating sphere at the vehicle's sub-point (radius equal to the local radius of curvature, centre on the local up axis, refitted every few seconds). At 26 N the mean radius differs from the local radius by several km. [J, known risk]
 - **Interpolator.** `interpolator.js` already lerps position and slerps the quaternion. It needs a per-vehicle map and an ECEF-aware dead-reckoning check. Do not interpolate attitude after rebasing to a local frame.
-- **Stream v4 carries:**
+- **Stream v5 carries:**
   - `hello`: site geodetic, `epochUtcJd`, `ut1MinusUtc` (0 by default), per-vehicle model ids and engine tables, planet constants.
   - Snapshot: per-vehicle ECEF pose, an environment block, actuator blocks.
   - ERA, sun and moon are not in the snapshot. The client derives them from `epochUtcJd + simTime`: deterministic and free.
@@ -109,7 +111,9 @@ Vehicles load from GLB, and part nodes are driven by node name (appendix A).
 
 - A pure `rigSpec.js` maps each stream field to a node name and defines the rest pose of each articulated node.
 - Gimbals keep the current approach (`vehicleView.js`): nozzle quaternion from the exhaust direction vector (`exhaustDirBody`), with the zero-gimbal axis at node-local -Y.
-- Fins and flaps rotate about node-local +X from their rest quaternion: `q = rest * Rx(angle)`.
+- Fins and flaps in new assets rotate about node-local +X from their rest quaternion: `q = rest * Rx(angle)`.
+- The four flap nodes of the current `ship.glb` do not follow that convention: they have a pivot translation, no rotation and a posed mesh. `SHIP_FLAPS` in `web/js/modelRig.js` therefore names each hinge axis in the model frame (+Y, which is body +z, for L; -Y for R) and each rest angle measured from the mesh (forward 34.6 deg, aft 4.7 deg), and the node turns by `angle - restAngle` about that axis. A re-export to the +X convention with a zero-deflection rest pose can replace those entries.
+- The current mesh's forward flap root edges slant about 15 deg to the body axis (they follow the nose taper), but the sim and the rig hinge them parallel to body z, so the drawn forward flap root cuts up to about 0.5 m into the hull near fold angle 0 (about 0.2 m at the mesh pose), with no new gap over about 0.15 m. A hinge slanted along the root edge reduces this only a little (about 0.4 m at 0). A new asset should settle the real hinge direction.
 - Never use commanded values; actual angles come from the stream (`web/CLAUDE.md` rule).
 
 **Configurations.** Ship and Booster are separate roots. The Booster has an `attach_ship_base` anchor, so the stacked pose is two poses from the sim (no baked assembly). Hot staging: the Ship's plume enters the open interstage region and depth testing clips it against the Booster dome. A deflection glow emitter sits at `fx_hotstage_deflect`. The Booster's `interstage_actuator_*` (retracting after separation per `vehicle_reference.md`) are a node group driven by a stream value.
@@ -139,7 +143,8 @@ Half resolution for far-field plume overdraw. Total effects budget about 5 ms on
 | Plume shape | ambient pressure | No; add `ambientPressure` (the sim has `AtmosphereSample`) |
 | Condensation | Mach, humidity, dynamic pressure | No (Mach and dynamic pressure derivable by the client; humidity not modelled) |
 | Entry glow | heat flux, per-tile temperature | No (items 22, 23); interim client-side from rho v^3, labelled placeholder |
-| Flaps, fins | 4 flap angles, 3 fin angles (actual) | No (items 18, 19) |
+| Flaps | 4 flap angles (actual) | Yes (v4), Ship only, drawn in the outside view |
+| Fins | 3 fin angles (actual) | No (items 18, 19) |
 | Staging | stack state, ring and actuator state, two poses | No (item 41) |
 | Pad effects | deluge flow, fire state, clamp state | No (item 39) |
 | Tower | arm angles, tower state | Yes (v3) |
@@ -155,17 +160,17 @@ Half resolution for far-field plume overdraw. Total effects budget about 5 ms on
   - Panels share one `WebGLRenderer` with scissored viewports and copy to panel canvases, limiting GL contexts. Cap resolution and render at the feed rate.
   - Needs its own protocol doc and an architecture update. Not in scope for the first slices.
 
-## 6. Truth stream v4 and sim prerequisites
+## 6. Truth stream v5 and sim prerequisites
 
 **Layout [J]:**
-- A 32-byte header (as v3, plus `recordCount`), then self-describing records `{type u16, length u16, body}`. Clients ignore unknown record types, as the protocol requires today.
+- A 32-byte header (as v4, plus `recordCount`), then self-describing records `{type u16, length u16, body}`. Clients ignore unknown record types, as the protocol requires today.
 - Record types: Ship, Booster, Tower, Pad, later others.
 - Common vehicle part, about 108 bytes: id, kind, flags, stage state, ECEF position f64x3, velocity f64x3, quaternion f64x4, body rate f32x3, mass and propellant f32x2.
 - Environment, about 24 bytes: ambient pressure, density, Mach, dynamic pressure, heat flux, angle of attack.
 - Booster extras, about 260 bytes: 33 throttles (f32), running mask u64, 13 gimbal pairs, 3 fin angles.
 - Ship extras, about 70 bytes: 6 throttles, 3 gimbal pairs, 4 flaps.
 
-Total about 680 bytes at 100 Hz, so about 68 kB/s (0.54 Mbit/s) per client, against 29.6 kB/s today. Fine on a LAN; quantise throttles to u8 if needed.
+Total about 680 bytes at 100 Hz, so about 68 kB/s (0.54 Mbit/s) per client, against 32.8 kB/s today (v4). Fine on a LAN; quantise throttles to u8 if needed.
 
 **Can start now:**
 - `site`, `epochUtcJd` and `planet` in `hello`, with ECEF derived from ENU in `sim_server/src/WireFormat.cpp`. No dynamics change.
@@ -181,18 +186,18 @@ Until those exist, Booster and orbital views run from the JS demo generator, cle
 ## 7. Testing
 
 - **Pure-math harness (no GPU), as `towerGeometry.js`:** ECEF rebasing, ERA, sun position, US76 table versus C++ golden values, tile selection, layer assignment, rig mapping, plume shape functions, camera modes. Each work package adds its own `web/tests/unit_<area>.js` and a one-line import in `unit.js`, to avoid merge collisions.
-- **No-change proof for flight results:** a C++ determinism test that runs the hop with a fixed seed and checks that the final state hash and a CSV excerpt are identical before and after the snapshot encoder and `hello` changes. Plus `decodeSnapshot` golden-bytes tests for v4 and a JS cross-check against Python-packed bytes (as `run_web_tests.py` does for v3).
+- **No-change proof for flight results:** a C++ determinism test that runs the hop with a fixed seed and checks that the final state hash and a CSV excerpt are identical before and after the snapshot encoder and `hello` changes. Plus `decodeSnapshot` golden-bytes tests for v5 and a JS cross-check against Python-packed bytes (as `run_web_tests.py` does for v4).
 - **Draw-call and triangle budgets:** assert `renderer.info` (calls, triangles, textures) in Playwright. GPU-independent and deterministic.
 - **Visual regression:** a test hook (`?testScene=<name>&t=<s>`) fixes camera, epoch and injected snapshot. Playwright takes 640x360 screenshots with software GL and compares with a per-pixel and area tolerance. Goldens regenerate only deliberately. Small set: pad day, pad twilight, 100 km, orbit, plume.
 - **Performance monitor:** reuse the `gnc/perfMonitor.js` idea (frame times, long tasks) on the 3D view behind `?debug=1`.
-- **Docs:** `docs/protocol/truth_stream.md` v4, `docs/architecture.md` rendering plan, `web/README.md`, `web/CLAUDE.md` (module list and the GNC no-three test scope).
+- **Docs:** `docs/protocol/truth_stream.md` v5, `docs/architecture.md` rendering plan, `web/README.md`, `web/CLAUDE.md` (module list and the GNC no-three test scope).
 
 ## 8. Work packages (ordered; effort in rough solo-agent days; owned files do not overlap)
 
 | WP | Content | Owns | Effort / risk |
 |---|---|---|---|
 | 1 | Frames and precision: `ecefToThree`, floating origin, two-layer depth, geodesy and ephemeris pure modules | `web/js/frames.js`, new `web/js/render/{floatingOrigin,layers,geo,ephemeris}.js`, `web/tests/unit_frames.js` | 3 d, low |
-| 2 | Protocol v4 and the sim encoder | `docs/protocol/truth_stream.md`, `sim_server/src/{WireFormat,JsonMessages}.cpp`, `TruthSnapshot.hpp`, `web/js/protocol.js`, `web/js/interpolator.js` | 4 d, medium (multi-vehicle) |
+| 2 | Protocol v5 and the sim encoder | `docs/protocol/truth_stream.md`, `sim_server/src/{WireFormat,JsonMessages}.cpp`, `TruthSnapshot.hpp`, `web/js/protocol.js`, `web/js/interpolator.js` | 4 d, medium (multi-vehicle) |
 | 3 | Globe T0 and demo track | `web/js/render/earthView.js`, `tools/earth/fetch_earth.py`, `web/js/render/demoTrack.js` | 4 d, medium (data licences) |
 | 4 | Atmosphere port, sun, stars, post | `web/js/render/atmosphere*.js`, `post.js`, `us76.js` | 8 d, high (shader debugging) |
 | 5 | Model loader, rig binding, vendor loaders | `web/js/render/{modelLoader,rigSpec,vehicleRig}.js`, `web/vendor/three/addons/*` | 4 d, low |
@@ -218,7 +223,7 @@ Until those exist, Booster and orbital views run from the JS demo generator, cle
    - Engines: `engine_B01` to `engine_B33` (Booster), `engine_SL1..3` and `engine_RV1..3` (Ship). Provide a CSV mapping each name to its sim index, ring and azimuth. Each engine node origin sits at its gimbal pivot, with the nozzle axis along -Y at rest. Children: `nozzle`, and an empty `fx_plume_<engine>` at the nozzle exit centre (local -Y is exhaust).
    - Booster: `gridfin_1..3`, `hotstage_ring`, `interstage_actuator_*`, `catch_pin_*` or `catch_lug_*` (pivot at the hardpoint axis), `attach_ship_base` (where the Ship's base origin sits when stacked), `fx_hotstage_deflect`.
    - Ship: `flap_fwd_L/R`, `flap_aft_L/R`, `ship_aft_skirt`, an optional hidden group `hyp_catch_pins` (the sim's pins are hypothetical, see `vehicle_reference.md`, so off by default), `fx_rcs_*`, camera mounts `cam_*`.
-   - Each articulated node: origin on the hinge axis, hinge axis = node-local +X, rest pose = zero deflection.
+   - Each articulated node: origin on the hinge axis, hinge axis = node-local +X, rest pose = zero deflection. For flaps, zero is the sim's fold angle 0 (fully extended in the body y-z plane, positive toward body -x). The current `ship.glb` flap nodes do not meet this (no node rotation, posed mesh); see section 4.
 4. **Do not model individual tiles, or 33 engine internals at LOD1 and below.** Model tiles as normal and albedo texture detail, with a second UV set (UV1) on the heat-shield area unwrapped as a cylindrical grid (azimuth, height) for the per-tile temperature texture.
 5. **LOD budgets [J].** Triangles: LOD0 up to 300k per vehicle, LOD1 about 40k, LOD2 about 3k. LOD1 and LOD2 may merge engines into a cluster but must keep every `fx_*` and `cam_*` empty and the pivots of fins and flaps.
 6. **Materials.** glTF PBR metal-rough only: baseColor, packed occlusion-roughness-metallic, normal, and an emissive mask. Stainless steel is high metallic with moderate roughness. Max texture size 2048. At most 4 materials per vehicle. No custom shaders or vertex colours.

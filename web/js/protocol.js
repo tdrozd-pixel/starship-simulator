@@ -1,10 +1,10 @@
-// Truth stream wire format, version 3 (docs/protocol/truth_stream.md). Pure module.
+// Truth stream wire format, version 4 (docs/protocol/truth_stream.md). Pure module.
 import { ENGINE_COUNT } from './engineLayout.js';
 
 export const MAGIC = 'SSTR';
-export const VERSION = 3;
+export const VERSION = 4;
 export const TYPE_SNAPSHOT = 1;
-export const SNAPSHOT_SIZE = 296;
+export const SNAPSHOT_SIZE = 328;
 export const FLAG_ENGINE = 1;
 export const FLAG_TOUCHDOWN = 2;
 export const FLAG_HALTED = 4;
@@ -64,6 +64,9 @@ export function decodeBinary(buf) {
       armAngle: [f(272), f(280)],
       towerState: dv.getUint32(288, true),
       catchResult: dv.getUint32(292, true),
+      // ACTUAL flap fold angles [rad], 0 fwd L (body +y), 1 fwd R, 2 aft L, 3 aft R. 0 = fully
+      // extended in the body y-z plane, positive folds toward leeward (body -x).
+      flapAngle: [f(296), f(304), f(312), f(320)],
     },
   };
 }

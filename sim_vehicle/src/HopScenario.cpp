@@ -1,6 +1,7 @@
 #include "sim/vehicle/HopScenario.hpp"
 
 #include <stdexcept>
+#include <string>
 
 #include "sim/core/Random.hpp"
 #include "sim/vehicle/TelemetryLogger.hpp"
@@ -36,6 +37,8 @@ HopScenario buildHopScenario(const HopScenarioOptions& options) {
     gimbalSpec.ideal = gimbalSpec.ideal || options.idealSensors;
     EngineFeedbackSpec engineSpec = options.engineFeedback;
     engineSpec.ideal = engineSpec.ideal || options.idealSensors;
+    FlapFeedbackSpec flapSpec = options.flapFeedback;
+    flapSpec.ideal = flapSpec.ideal || options.idealSensors;
     GnssSpec gnssSpec = options.gnss;
     gnssSpec.ideal = gnssSpec.ideal || options.idealSensors;
 
@@ -53,6 +56,8 @@ HopScenario buildHopScenario(const HopScenarioOptions& options) {
                                                  deriveSeed(options.seed, "gimbal_feedback"));
     sim.scheduler().emplace<EngineFeedbackModel>("engine_feedback", options.engineFeedbackRateHz, vehicle, engineSpec,
                                                  deriveSeed(options.seed, "engine_feedback"));
+    sim.scheduler().emplace<FlapFeedbackModel>("flap_feedback", options.flapFeedbackRateHz, vehicle, flapSpec,
+                                               deriveSeed(options.seed, "flap_feedback"));
 
     // What the flight software is told about the vehicle and the mission (loaded
     // before flight, like a real mass properties table and target coordinates).
@@ -124,6 +129,16 @@ HopScenario buildHopScenario(const HopScenarioOptions& options) {
         scenario.snapshotPublisher = &sim.scheduler().emplace<TruthSnapshotPublisher>(
             "truth_snapshot", options.snapshotRateHz, vehicle, *options.snapshotSink);
         scenario.snapshotPublisher->setTower(scenario.tower);
+    }
+
+    if (options.videoLink) {
+        for (int i = 0; i < kVideoLinkCount; ++i) {
+            const VideoLinkSpec& spec = options.videoLinks[static_cast<std::size_t>(i)];
+            const std::string name = std::string("video_link_") + spec.name;
+            scenario.videoLinks[static_cast<std::size_t>(i)] = &sim.scheduler().emplace<VideoLinkModel>(
+                name, kVideoModelRateHz, i, spec, vehicle, scenario.tower, options.videoSink,
+                deriveSeed(options.seed, name));
+        }
     }
 
     sim.initialize();

@@ -169,6 +169,7 @@ void HopFlightComputer::tick() {
 
     gimbalFeedback_ = hal_.readGimbalFeedback();
     engineFeedback_ = hal_.readEngineFeedback();
+    flapFeedback_ = hal_.readFlapFeedback();  // downlinked only; the hop does not command the flaps
     gnssNew_ = false;
     updateNavigation(t, dt);
     updatePinOffset(dt);
@@ -275,6 +276,7 @@ void HopFlightComputer::downlinkTelemetry(double t) {
 
     in.gimbal = gimbalFeedback_;
     in.engines = engineFeedback_;
+    in.flaps = flapFeedback_;
     in.gnss = lastGnss_;
     in.gnssNew = gnssNew_;
     fillCatchTelemetry(t);

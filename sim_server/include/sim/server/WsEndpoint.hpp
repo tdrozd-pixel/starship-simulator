@@ -30,7 +30,9 @@ namespace sim::server {
 // all blocking socket writes outside the mutex.
 class WsEndpoint {
 public:
-    static constexpr std::size_t kMaxBinary = 280;  // [bytes] 24-byte ground frame + 256-byte packet
+    // [bytes] largest binary message: the 328-byte truth snapshot (a ground frame is at most 280, a
+    // scene frame 160). Each user static_asserts its size against this.
+    static constexpr std::size_t kMaxBinary = 328;
 
     struct Item {
         bool binary = false;

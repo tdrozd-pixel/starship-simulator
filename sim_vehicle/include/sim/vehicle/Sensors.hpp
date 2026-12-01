@@ -175,6 +175,38 @@ private:
     Channel<GimbalFeedbackMsg>* out_ = nullptr;
 };
 
+// Flap position sensor (an encoder on each flap hinge). All values are estimates, not a SpaceX
+// part; no public data on the flap sensing was found.
+struct FlapFeedbackSpec {
+    double noiseSigma = 8.7e-4;  // [rad] 1 sigma (0.05 deg), estimate
+    double biasSigma = 3.5e-3;   // [rad] per-sensor turn-on bias, 1 sigma (0.2 deg: alignment, linkage), estimate
+    double quantum = 2.0 * 3.14159265358979323846 / 65536.0;  // [rad] 16-bit encoder, estimate
+    bool failed[aero::kFlapCount] = {};  // failure switch: a failed sensor reports invalid and angle 0 (estimate)
+    bool ideal = false;                  // true: exact truth, no latency, failures ignored
+};
+
+// Publishes the actual flap fold angles with one sample of latency (build order item 33). Same
+// structure as GimbalFeedbackModel. The noise is drawn for every sensor, failed or not, so a
+// failure does not change the other sensors' samples.
+// TODO(phase 6, item 33): drift, scale factor, saturation, per-sensor mounting, failures in flight.
+class FlapFeedbackModel final : public Model {
+public:
+    FlapFeedbackModel(std::string name, double rateHz, const HopperDynamics& truth, FlapFeedbackSpec spec,
+                      uint64_t seed);
+
+    void initialize(Bus& bus) override;
+    void update(const StepContext& ctx) override;
+
+private:
+    const HopperDynamics& truth_;
+    FlapFeedbackSpec spec_;
+    Rng rng_;
+    FlapVector bias_;  // [rad]
+    FlapFeedbackMsg previous_;
+    bool havePrevious_ = false;
+    Channel<FlapFeedbackMsg>* out_ = nullptr;
+};
+
 // Engine controller feedback: measured throttle (flow) and engine state for all six engines.
 // Values are estimates, not a SpaceX part. State is what the engine controller reports.
 struct EngineFeedbackSpec {

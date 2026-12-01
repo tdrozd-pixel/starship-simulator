@@ -8,6 +8,8 @@ Start `sim_server` (it serves this directory and the WebSocket on one port, defa
 
 Controls: drag to orbit, wheel to zoom, `R` or "Reset view (R)" to reset the camera, "Restart" to start a new run.
 
+The four flaps turn by their actual fold angles from the stream (protocol v4 `flapAngle`: 0 fully extended in the body y-z plane, positive folding toward the leeward side). `js/modelRig.js` (pure) names each GLB flap node's hinge axis and the fold angle at which the mesh was exported; the procedural fallback Ship has four flat-plate flaps. All hinges are drawn parallel to the body axis, as the sim models them. Checked against the hull mesh over 0 to 85 deg, the aft flaps stay attached (about 0.23 m overlap, gaps under 0.1 m). The GLB's forward flap root edges slant with the nose taper, so their roots sink deeper into the hull away from the 34.6 deg mesh pose (up to about 0.5 m at 0 deg, 0.2 m at rest); they open no new gap over about 0.15 m.
+
 The visual is a Ship-sized cylinder (9 m x 52 m); the bottom banner names the physics vehicle from the server. The HUD shows simulated truth, not telemetry.
 
 ## Smooth motion on remote devices
@@ -62,6 +64,9 @@ Modules in `js/gnc/`: pure `ccsds.js`, `gncPackets.js`, `geodesy.js`, `telemetry
 
 ```bash
 python -I web/tests/run_web_tests.py
+node web/tests/run_unit_node.mjs
 ```
 
-Needs Python with `playwright` (Chromium or Edge). It serves `web/`, runs `tests/test.html` in a headless browser, cross-checks the JS decoder against a Python-packed 296 byte (protocol v3) snapshot, smoke-loads `index.html`, and records a 2 s clip with the built-in recorder (checks 1080p render size, 30 fps pacing and the saved file). The GNC checks cross-check a Python-packed navigation packet against the JS decoders, then load `/gnc/`, assert it never opens `/ws/truth` and never loads three.js, inject a synthetic hop for every APID through `__gncInject`, and check mode, fix, satellites, deltas, loss counting, run reset and staleness; screen routing by click, key and hash, that only the shown screen draws charts, reload restore, follow-phase paging (on and off), planned regimes, menu and popovers; and a perf check at 4x CPU throttle with live-rate packets.
+The Node runner also reads `assets/models/ship.glb` and checks that each flap rest angle in `js/modelRig.js` matches the mesh.
+
+Needs Python with `playwright` (Chromium or Edge). It serves `web/`, runs `tests/test.html` in a headless browser, cross-checks the JS decoder against a Python-packed 328 byte (protocol v4) snapshot, smoke-loads `index.html`, and records a 2 s clip with the built-in recorder (checks 1080p render size, 30 fps pacing and the saved file). The GNC checks cross-check a Python-packed navigation packet against the JS decoders, then load `/gnc/`, assert it never opens `/ws/truth` and never loads three.js, inject a synthetic hop for every APID through `__gncInject`, and check mode, fix, satellites, deltas, loss counting, run reset and staleness; screen routing by click, key and hash, that only the shown screen draws charts, reload restore, follow-phase paging (on and off), planned regimes, menu and popovers; and a perf check at 4x CPU throttle with live-rate packets.

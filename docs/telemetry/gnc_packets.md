@@ -52,6 +52,7 @@ Total packet length = 12 + user data length. Every packet is at most 256 bytes.
 | 0x140 (320) | GNSS | each new fix (10 Hz) | 56 |
 | 0x160 (352) | Catch status | 10 Hz | 40 |
 | 0x161 (353) | Catch config | 1 Hz | 80 |
+| 0x131 (305) | Flap status | 10 Hz | 52 |
 
 Rates are of flight computer cycles at 100 Hz: 50 Hz packets go on even cycles, 10 Hz on every 10th cycle, 1 Hz on every 100th, starting with cycle 0. The GNSS packet goes on the first cycle that sees a new receiver solution.
 
@@ -235,6 +236,25 @@ Catch geometry and window limits the flight software is configured with (mission
 | 72 | f32 | windowSink | [m/s] catch window sink rate limit |
 | 76 | f32 | windowTilt | [rad] catch window tilt limit |
 
+### 0x131 Flap status
+
+Body flap commands and measured positions from the flap position sensors (`FlapFeedbackModel`). The hop flight software does not command the flaps, so `commanded` is false and the vehicle holds them at its default angle. No alarm limits: there is no sourced value for them.
+
+| Offset | Type | Field | Notes |
+|---:|---|---|---|
+| 0 | u8 | commanded | the flight computer is commanding the flaps; false: the vehicle holds its default angle and the `command` fields mean nothing: 0 or 1 |
+| 1 | u8[3] | pad | 0 |
+| 4 | flap_position[4] | flaps | per flap: forward left, forward right, aft left, aft right |
+
+Record `flap_position` (12 bytes), repeated 4 times, record i at the field offset plus 12 i. Per-flap commanded and measured fold angle in the flap status packet. Fold angle 0 is fully extended; positive folds toward the leeward side.
+
+| Offset | Type | Field | Notes |
+|---:|---|---|---|
+| 0 | u8 | valid | flap position sensor reading is valid: 0 or 1 |
+| 1 | u8[3] | pad | 0 |
+| 4 | f32 | command | [rad] fold angle command of the flight computer; 0 and meaningless while the packet's `commanded` is false |
+| 8 | f32 | angle | [rad] actual fold angle, measured by the flap position sensor (not the command); 0 while `valid` is false |
+
 
 ## Vehicle constants the console needs
 
@@ -251,6 +271,7 @@ Not downlinked (they are configuration): engine i sits at azimuth `engineAzimuth
 | `rvacAzimuthStepDeg` | 120 | deg | Azimuth step between RVacs. | sim_vehicle/include/sim/vehicle/HopperParams.hpp (estimate) |
 | `rvacRadius` | 3.6 | m | RVac distance from the vehicle axis. | sim_vehicle/include/sim/vehicle/HopperParams.hpp (estimate) |
 | `gimbalLimitDeg` | 15 | deg | Gimbal deflection limit. | sim_vehicle/include/sim/vehicle/HopperParams.hpp (estimate) |
+| `flapCount` | 4 |  | Body flaps. Flap indices 0 forward left (left is body +y), 1 forward right, 2 aft left, 3 aft right. | docs/vehicle_reference.md |
 
 ## Alarm limits
 

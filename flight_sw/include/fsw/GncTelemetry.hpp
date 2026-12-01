@@ -24,6 +24,7 @@ constexpr uint16_t kEngineStatus = telemetry::kEngineStatusApid;
 constexpr uint16_t kGnss = telemetry::kGnssApid;
 constexpr uint16_t kCatchStatus = telemetry::kCatchStatusApid;
 constexpr uint16_t kCatchConfig = telemetry::kCatchConfigApid;
+constexpr uint16_t kFlapStatus = telemetry::kFlapStatusApid;
 }  // namespace apid
 
 constexpr std::size_t kFswStatusLength = telemetry::kFswStatusUserDataLength;
@@ -35,6 +36,7 @@ constexpr std::size_t kEngineStatusLength = telemetry::kEngineStatusUserDataLeng
 constexpr std::size_t kGnssLength = telemetry::kGnssUserDataLength;
 constexpr std::size_t kCatchStatusLength = telemetry::kCatchStatusUserDataLength;
 constexpr std::size_t kCatchConfigLength = telemetry::kCatchConfigUserDataLength;
+constexpr std::size_t kFlapStatusLength = telemetry::kFlapStatusUserDataLength;
 
 // Downlinked enum values (telemetry/dictionary.json: catchPhase, catchAbort, armsExpected).
 enum class CatchPhase : int { Inactive = 0, Staging = 1, Approach = 2, Hold = 3, Final = 4, Caught = 5, Abort = 6 };
@@ -140,6 +142,7 @@ struct GncTelemetryInput {
     // Actuator feedback
     GimbalFeedbackSample gimbal;
     EngineFeedbackSample engines;  // measured throttle and state, all six engines
+    FlapFeedbackSample flaps;      // measured flap fold angles
 
     // GNSS: latest solution received, and whether it arrived this cycle
     GnssSample gnss;
@@ -157,7 +160,7 @@ public:
 private:
     // Index of each APID's sequence counter.
     enum Slot : std::size_t { kStatus, kConfig, kNav, kGuidance, kActuators, kEngineSlot, kGnssSlot, kCatchStatusSlot,
-                kCatchConfigSlot, kSlotCount };
+                kCatchConfigSlot, kFlapSlot, kSlotCount };
 
     uint8_t* begin(Slot slot, uint16_t apidValue, std::size_t userLength, double time);
     void send(Hal& hal, std::size_t userLength);

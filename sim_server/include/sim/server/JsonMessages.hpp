@@ -1,10 +1,13 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "sim/server/Epoch.hpp"
+#include "sim/vehicle/CameraParams.hpp"
 
 namespace sim::server {
 
@@ -23,7 +26,7 @@ struct TowerInfo {
     double railHeight = 75.0;              // [m] arm top surface above the origin plane
     double armOpenAngle = 0.349066;        // [rad] open arm direction, outward from approachDir (positive outward)
     double armClosedAngle = 0.253073;      // [rad] closed arm direction, inward from approachDir (positive inward)
-    double pinHeight = 31.0;               // [m] Ship catch pin above the base
+    double pinHeight = 38.6;               // [m] Ship catch pin above the base
     double pinOffset = 5.0;                // [m] Ship catch pin lateral offset from the axis
 };
 
@@ -39,6 +42,15 @@ struct HelloInfo {
 
 std::string makeHello(const HelloInfo& info);
 std::string makeRunStarted(uint32_t runId);
+// Per video link: wall seconds since the server broadcast the frame it replays to a joining client right
+// after the hello; empty when no frame is replayed for that link.
+using ReplayAges = std::array<std::optional<double>, vehicle::kVideoLinkCount>;
+// Hello of the /ws/camera stream (docs/protocol/camera_stream.md): link table, camera catalog, and the
+// same vehicle and tower objects as the truth hello.
+std::string makeCameraHello(const HelloInfo& info, const vehicle::VideoLinkSpecs& links,
+                            const vehicle::CameraCatalog& cameras, const ReplayAges& lastFrameAge = {});
+// Camera stream: the sim finished the run.
+std::string makeRunEnded(uint32_t runId);
 // Telemetry stream variant carrying the master seed (docs/protocol/ground_service.md).
 std::string makeRunStarted(uint32_t runId, uint64_t seed);
 

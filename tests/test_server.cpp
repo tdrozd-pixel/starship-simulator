@@ -83,13 +83,16 @@ TEST_CASE(snapshot_wire_layout) {
     s.armAngle[1] = -0.25;
     s.towerState = 3;
     s.catchResult = 1;
+    for (int i = 0; i < 4; ++i) {
+        s.flapAngle[i] = 50.0 + i;
+    }
 
     WireSnapshot w{};
     encodeSnapshot(s, w);
-    static_assert(kSnapshotWireSize == 296);
-    static_assert(sizeof(WireSnapshot) == 296);
+    static_assert(kSnapshotWireSize == 328);
+    static_assert(sizeof(WireSnapshot) == 328);
     CHECK(w[0] == 'S' && w[1] == 'S' && w[2] == 'T' && w[3] == 'R');
-    CHECK(readLe(w.data() + 4, 2) == 3);
+    CHECK(readLe(w.data() + 4, 2) == 4);
     CHECK(readLe(w.data() + 6, 2) == 1);
     CHECK(readLe(w.data() + 8, 4) == 0x01020304u);
     CHECK(w[8] == 0x04);  // little-endian: low byte first
@@ -120,8 +123,16 @@ TEST_CASE(snapshot_wire_layout) {
     // 0.5 = 0x3FE0000000000000, little-endian bytes 00 00 00 00 00 00 E0 3F.
     CHECK(w[272] == 0 && w[277] == 0 && w[278] == 0xE0 && w[279] == 0x3F);
 
+    // Version 4 field: f64[4] actual flap angles at 296, 304, 312, 320 (fwd L, fwd R, aft L, aft R).
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK_NEAR(readF64(w, 296 + 8 * i), 50.0 + static_cast<double>(i), 1e-12);
+    }
+
     TruthSnapshot d;
     CHECK(decodeSnapshot(w.data(), w.size(), d));
+    for (int i = 0; i < 4; ++i) {
+        CHECK(d.flapAngle[i] == s.flapAngle[i]);
+    }
     CHECK(d.flags == 5u);
     CHECK(d.armAngle[0] == 0.5 && d.armAngle[1] == -0.25 && d.towerState == 3 && d.catchResult == 1);
     for (int i = 0; i < 6; ++i) {
@@ -148,6 +159,10 @@ TEST_CASE(snapshot_wire_layout) {
     v2[4] = 2;  // a version 2 frame (even at the v3 length) is rejected
     CHECK(!decodeSnapshot(v2.data(), v2.size(), d));
     CHECK(!decodeSnapshot(w.data(), 272, d));  // a v2 length is rejected
+    WireSnapshot v3 = w;
+    v3[4] = 3;  // a version 3 frame (even at the v4 length) is rejected
+    CHECK(!decodeSnapshot(v3.data(), v3.size(), d));
+    CHECK(!decodeSnapshot(w.data(), 296, d));  // a v3 length is rejected
 }
 
 TEST_CASE(wire_v3_caught_crashed_flags) {
@@ -221,6 +236,9 @@ TruthSnapshot filled(uint64_t n) {
         s.engineGimbalPitch[i] = d * 11 + i;
         s.engineGimbalYaw[i] = d * 12 + i;
     }
+    for (int i = 0; i < 4; ++i) {
+        s.flapAngle[i] = d * 13 + i;
+    }
     return s;
 }
 
@@ -239,6 +257,9 @@ bool consistent(const TruthSnapshot& s, uint64_t n) {
     }
     for (int i = 0; i < 3; ++i) {
         ok = ok && s.engineGimbalPitch[i] == e.engineGimbalPitch[i] && s.engineGimbalYaw[i] == e.engineGimbalYaw[i];
+    }
+    for (int i = 0; i < 4; ++i) {
+        ok = ok && s.flapAngle[i] == e.flapAngle[i];
     }
     return ok && s.throttle == e.throttle && s.gimbalPitch == e.gimbalPitch && s.gimbalYaw == e.gimbalYaw &&
            s.propellantMass == e.propellantMass && s.totalMass == e.totalMass;
@@ -324,7 +345,7 @@ TEST_CASE(json_messages) {
     info.runId = 3;
     const std::string hello = makeHello(info);
     CHECK(hello.find("\"type\":\"hello\"") != std::string::npos);
-    CHECK(hello.find("\"protocol\":3") != std::string::npos);
+    CHECK(hello.find("\"protocol\":4") != std::string::npos);
     CHECK(hello.find("\"tower\":{") != std::string::npos);
     CHECK(hello.find("\"position\":[60,0]") != std::string::npos);
     CHECK(hello.find("\"approachDir\":[-1,0]") != std::string::npos);

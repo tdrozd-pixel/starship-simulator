@@ -6,13 +6,13 @@
 
 #include "sim/vehicle/TruthSnapshot.hpp"
 
-// Binary encoding of the truth stream, version 3. Layout is fixed by
+// Binary encoding of the truth stream, version 4. Layout is fixed by
 // docs/protocol/truth_stream.md. Little-endian, assembled byte by byte so it
 // does not depend on host endianness.
 namespace sim::server {
 
-constexpr std::size_t kSnapshotWireSize = 296;
-constexpr uint16_t kProtocolVersion = 3;
+constexpr std::size_t kSnapshotWireSize = 328;
+constexpr uint16_t kProtocolVersion = 4;
 constexpr uint16_t kMsgTruthSnapshot = 1;
 
 // Byte offsets into the wire snapshot.
@@ -43,12 +43,14 @@ constexpr uint32_t kFlagEngineMask = 0x3Fu << kFlagEngine0Shift;
 constexpr std::size_t kOffArmAngle = 272;   // f64[2], actual arm angle psi from open [rad], arm 0 then arm 1
 constexpr std::size_t kOffTowerState = 288; // u32, 0 Open, 1 Closing, 2 Closed, 3 Holding, 4 Opening
 constexpr std::size_t kOffCatchResult = 292;  // u32, 0 None, 1 Caught, 2 ArmStrike, 3 TowerStrike
+// Version 4 addition: f64[4] actual flap fold angles [rad]: fwd L, fwd R, aft L, aft R.
+constexpr std::size_t kOffFlapAngle = 296;
 
 using WireSnapshot = std::array<uint8_t, kSnapshotWireSize>;
 
 void encodeSnapshot(const vehicle::TruthSnapshot& snapshot, WireSnapshot& out) noexcept;
 
-// Returns false on bad magic, version (only 3 is accepted), type or length.
+// Returns false on bad magic, version (only 4 is accepted), type or length.
 bool decodeSnapshot(const uint8_t* data, std::size_t size, vehicle::TruthSnapshot& out);
 
 }  // namespace sim::server

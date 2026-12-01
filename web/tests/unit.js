@@ -1,4 +1,5 @@
 import './unit_model.js';
+import './unit_camera.js';
 // Unit tests for the pure modules. Results go to window.__results and the page.
 import { enuToThree, enuHeadingToThreeYaw, threeToEnu, bodyQuatToThree, bodyDirToThreeLocal, exhaustDirBody } from '../js/frames.js';
 import { decodeBinary, parseControl, makeRestartMessage, SNAPSHOT_SIZE } from '../js/protocol.js';
@@ -57,7 +58,7 @@ function buildSnapshot(over = {}) {
   const buf = new ArrayBuffer(SNAPSHOT_SIZE);
   const dv = new DataView(buf);
   'SSTR'.split('').forEach((c, i) => dv.setUint8(i, c.charCodeAt(0)));
-  dv.setUint16(4, over.version ?? 3, true);
+  dv.setUint16(4, over.version ?? 4, true);
   dv.setUint16(6, over.type ?? 1, true);
   dv.setUint32(8, 7, true);
   // flags 5 plus engine running bits for engines 0, 2 and 5 (bits 3, 5, 8)
@@ -69,6 +70,7 @@ function buildSnapshot(over = {}) {
   dv.setFloat64(280, over.arm1 ?? 0.2, true);
   dv.setUint32(288, over.towerState ?? 3, true);
   dv.setUint32(292, over.catchResult ?? 1, true);
+  for (let i = 0; i < 4; i++) dv.setFloat64(296 + 8 * i, 0.7 + 0.1 * i, true); // flap angles
   if (over.flags !== undefined) dv.setUint32(12, over.flags, true);
   return buf;
 }
@@ -96,7 +98,9 @@ test('decoder', () => {
   approxArr(s.engineGimbalYaw, [0.5, 0.55, 0.6], 'engineGimbalYaw');
   ok(s.engineRun.join() === 'true,false,true,false,false,true', 'engineRun ' + s.engineRun.join());
   const dv = new DataView(buildSnapshot());
-  ok(dv.byteLength === 296 && SNAPSHOT_SIZE === 296, 'size 296');
+  ok(dv.byteLength === 328 && SNAPSHOT_SIZE === 328, 'size 328');
+  approxArr(s.flapAngle, [0.7, 0.8, 0.9, 1.0], 'flapAngle');
+  ok(s.flapAngle.length === 4, 'four flaps');
   approxArr(s.armAngle, [0.1, 0.2], 'armAngle');
   ok(s.towerState === 3 && s.catchResult === 1, 'tower state and result');
   ok(!s.caught && !s.crashed, 'caught/crashed clear');
@@ -110,10 +114,13 @@ test('decoder', () => {
   ok(decodeBinary(bad.buffer).kind === 'error', 'bad magic');
   const v2 = decodeBinary(buildSnapshot({ version: 2 }));
   ok(v2.kind === 'error' && /version 2/.test(v2.reason), 'version 2 rejected');
-  const v4 = decodeBinary(buildSnapshot({ version: 4 }));
-  ok(v4.kind === 'error' && /version 4/.test(v4.reason), 'version 4 rejected');
+  const v3 = decodeBinary(buildSnapshot({ version: 3 }).slice(0, 296));
+  ok(v3.kind === 'error' && /version 3/.test(v3.reason), 'version 3 rejected');
+  const v5 = decodeBinary(buildSnapshot({ version: 5 }));
+  ok(v5.kind === 'error' && /version 5/.test(v5.reason), 'version 5 rejected');
+  ok(decodeBinary(buildSnapshot().slice(0, 296)).kind === 'error', 'old v3 length 296 rejected');
   ok(decodeBinary(buildSnapshot().slice(0, 272)).kind === 'error', 'old v2 length 272 rejected');
-  ok(decodeBinary(buildSnapshot().slice(0, 295)).kind === 'error', 'length 295');
+  ok(decodeBinary(buildSnapshot().slice(0, 327)).kind === 'error', 'length 327');
   ok(decodeBinary(buildSnapshot({ type: 2 })).kind === 'unknown', 'type 2 unknown');
   ok(decodeBinary(new ArrayBuffer(4)).kind === 'error', 'short');
   ok(parseControl('{"a":1}').a === 1 && parseControl('nope') === null, 'parseControl');
@@ -262,7 +269,7 @@ test('truthClient', () => {
   ok(s0.sent.length === 0, 'no restart before open');
   s0.open();
   ok(e.client.getState() === 'open', 'open state');
-  s0.msg(JSON.stringify({ type: 'hello', protocol: 3, scenario: 'hop', runId: 3, timeScale: 1, tower: TOWER }));
+  s0.msg(JSON.stringify({ type: 'hello', protocol: 4, scenario: 'hop', runId: 3, timeScale: 1, tower: TOWER }));
   ok(e.hellos.length === 1 && e.hellos[0].runId === 3, 'hello dispatched');
   s0.msg(JSON.stringify({ type: 'run_started', runId: 4 }));
   ok(e.runs.length === 1 && e.runs[0].runId === 4, 'run_started dispatched');
@@ -309,13 +316,13 @@ test('truthClient fatal', () => {
   const g = fakeEnv();
   g.client.connect();
   g.sockets[0].open();
-  g.sockets[0].msg(JSON.stringify({ type: 'hello', protocol: 3, runId: 1 }));
+  g.sockets[0].msg(JSON.stringify({ type: 'hello', protocol: 4, runId: 1 }));
   ok(g.errors.length === 1 && /tower/.test(g.errors[0]) && g.hellos.length === 0, 'hello without tower fatal');
   const h2 = fakeEnv();
   h2.client.connect();
   h2.sockets[0].open();
-  h2.sockets[0].msg(JSON.stringify({ type: 'hello', protocol: 2, runId: 1, tower: TOWER }));
-  ok(h2.errors.length === 1 && /version 2/.test(h2.errors[0]), 'protocol 2 hello fatal');
+  h2.sockets[0].msg(JSON.stringify({ type: 'hello', protocol: 3, runId: 1, tower: TOWER }));
+  ok(h2.errors.length === 1 && /version 3/.test(h2.errors[0]), 'protocol 3 hello fatal');
   const e = fakeEnv();
   e.client.connect();
   e.sockets[0].open();
@@ -500,6 +507,14 @@ test('interp arm angles', () => {
   w.push(mk(2, 1.02, { towerState: 3, catchResult: 1, caught: true }), 10.02);
   const e = w.sample(10.02);
   ok(e.towerState === 3 && e.catchResult === 1 && e.caught && !e.crashed, 'discrete tower fields follow nearest sample');
+});
+
+test('interp flap angles', () => {
+  const q = createInterpolator({ adaptive: false, delaySnapshots: 0 });
+  q.push(mk(1, 1.00, { flapAngle: [0, 0.2, 0.4, 0.6] }), 10.00);
+  q.push(mk(2, 1.02, { flapAngle: [0.2, 0.6, 0.4, 0.2] }), 10.02);
+  approxArr(q.sample(10.01).flapAngle, [0.1, 0.4, 0.4, 0.4], 'flap angles linear midpoint');
+  approxArr(q.sample(10.5).flapAngle, [0.2, 0.6, 0.4, 0.2], 'flap angles held when starved');
 });
 
 test('hud result banner', () => {

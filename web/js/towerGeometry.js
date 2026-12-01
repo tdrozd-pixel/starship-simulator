@@ -69,3 +69,13 @@ export function armHeading(t, k, psi) {
   const c = Math.cos(phi), sn = Math.sin(phi);
   return Math.atan2(c * an - s * sn * bn, c * ae - s * sn * be);
 }
+
+// Distance from a hinge to the centre of its cradle pad along the arm [m]. It is not in hello.tower, but
+// the closed angle is defined so the pads sit pinOffset from the approach axis:
+// armClosedAngle = asin((hingeHalfSpacing - pinOffset) / cradleDistance). Falls back to three quarters of
+// the arm when the angle is too small to solve for it.
+export function cradleDistance(t) {
+  const s = Math.sin(t.armClosedAngle);
+  const d = s > 1e-3 ? (t.hingeHalfSpacing - t.pinOffset) / s : NaN;
+  return d > 0 && d <= t.armLength ? d : 0.75 * t.armLength;
+}

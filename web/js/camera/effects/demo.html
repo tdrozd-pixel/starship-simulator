@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Camera effects demo</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; background: #000; overflow: hidden; }
+  canvas { display: block; }
+  #label { position: fixed; left: 8px; bottom: 6px; color: #fff; font: 12px monospace; text-shadow: 0 0 3px #000; }
+</style>
+<script type="importmap">{ "imports": { "three": "../../../vendor/three/three.module.js", "three/addons/": "../../../vendor/three/addons/" } }</script>
+</head>
+<body>
+<div id="label"></div>
+<script type="module">
+// Standalone bench for the plume and the sensor pass: a scripted pose, no sim data. Not a console view.
+// URL: ?view=bay|aft|close|side|wide|tracker|tower|below|inside|grid &thr=1 &q=1 &alt=40 &pa=1 &sensor=1
+//      &tone=aces|none &frame=7 &t=12.3 &vacuum=0 &model=1 &tilt=0 &night=0 &light=1 &plumes=1
+import * as THREE from 'three';
+import { createPlume } from './plumes.js';
+import { createSensorPass } from './sensorPass.js';
+import { createPlumeLight } from './plumeLight.js';
+import { loadModel } from '../../modelLoader.js';
+import { engineNodeName, plumeNodeName, SHIP_MODEL_URL } from '../../modelRig.js';
+import { enginePositionBody } from '../../engineLayout.js';
+import { enuToThree, bodyDirToThreeLocal } from '../../frames.js';
+import { applyEnvironment } from '../../environment.js';
+
+const params = new URLSearchParams(location.search);
+const num = (name, fallback) => (params.has(name) ? Number(params.get(name)) : fallback);
+const state = {
+  view: params.get('view') || 'wide', thr: num('thr', 1), q: num('q', 1), alt: num('alt', 40), pa: num('pa', 1),
+  sensor: num('sensor', 1), frame: num('frame', 7), t: num('t', 12.3), tilt: num('tilt', 0), engines: num('engines', 3),
+};
+const vacuumNozzle = num('vacuum', 0) === 1;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(num('dpr', 1));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = params.get('tone') === 'none' ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(num('night', 0) ? 0x05070c : 0x87b6e8);
+const night = num('night', 0) === 1;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x556b2f, night ? 0.08 : 1.0));
+const sun = new THREE.DirectionalLight(0xffffff, night ? 0.05 : 1.8);
+sun.position.set(-150, 200, 90);
+scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(20000, 20000), new THREE.MeshLambertMaterial({ color: 0x8a7a62 }));
+ground.rotation.x = -Math.PI / 2;
+scene.add(ground);
+const pad = new THREE.Mesh(new THREE.CircleGeometry(35, 64), new THREE.MeshLambertMaterial({ color: 0x77787a }));
+pad.rotation.x = -Math.PI / 2;
+pad.position.y = 0.02;
+scene.add(pad);
+// Distant boxes give the lens, noise and codec something with edges to work on.
+for (let i = 0; i < 40; i++) {
+  const box = new THREE.Mesh(new THREE.BoxGeometry(4 + (i % 5) * 3, 3 + (i % 7) * 2, 6),
+    new THREE.MeshLambertMaterial({ color: i % 3 ? 0xb9b4aa : 0x4a5258 }));
+  box.position.set(60 + (i % 8) * 22, 3, -120 + Math.floor(i / 8) * 46);
+  scene.add(box);
+}
+if (!night) applyEnvironment(renderer, scene);
+
+// The Ship: the real model if it loads, else a skirt and three plain bells.
+const ship = new THREE.Group();
+scene.add(ship);
+const plumes = [], mounts = [];
+let modelUsed = false;
+if (num('model', 1) === 1) {
+  try {
+    const model = await loadModel('../../../' + SHIP_MODEL_URL);
+    ship.add(model);
+    for (let i = 0; i < 3; i++) mounts.push(model.getObjectByName(plumeNodeName(i)));
+    modelUsed = mounts.every(Boolean) && !!model.getObjectByName(engineNodeName(0));
+  } catch (e) { console.warn('model not loaded: ' + e.message); }
+}
+if (!modelUsed) {
+  mounts.length = 0;
+  const steel = new THREE.MeshLambertMaterial({ color: 0xaeb4b8, side: THREE.DoubleSide });
+  const hull = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.5, 50, 48, 1, true), steel);
+  hull.position.y = 25.4;
+  ship.add(hull);
+  const dome = new THREE.Mesh(new THREE.CircleGeometry(4.5, 48), new THREE.MeshLambertMaterial({ color: 0x3a3e42, side: THREE.DoubleSide }));
+  dome.rotation.x = Math.PI / 2;
+  dome.position.y = 3.4;
+  ship.add(dome);
+  const bell = new THREE.LatheGeometry([[0.65, 0], [0.6, 0.35], [0.48, 0.8], [0.32, 1.2], [0.26, 1.5], [0.35, 1.9], [0.4, 2.4]]
+    .map(([r, y]) => new THREE.Vector2(r, y)), 32);
+  const p = [0, 0, 0], l = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    enginePositionBody(i, p);
+    bodyDirToThreeLocal(p[0], p[1], p[2], l);
+    const mesh = new THREE.Mesh(bell, new THREE.MeshLambertMaterial({ color: 0x585d62, side: THREE.DoubleSide }));
+    mesh.position.set(l[0], 1.0, l[2]);
+    ship.add(mesh);
+    const exit = new THREE.Group();
+    exit.position.set(l[0], 1.0, l[2]);
+    ship.add(exit);
+    mounts.push(exit);
+  }
+}
+for (let i = 0; i < 3; i++) {
+  const plume = createPlume({ exitRadius: vacuumNozzle ? 1.2 : 0.65, vacuum: vacuumNozzle });
+  mounts[i].add(plume.object);
+  plumes.push(plume);
+}
+
+// light=0 leaves the light out of the scene altogether; plumes=0 hides the plumes but keeps the light.
+const plumeLight = num('light', 1) === 1 ? createPlumeLight(modelUsed ? {} : { exitHeight: 1.0 }) : null;
+if (plumeLight) ship.add(plumeLight.object);
+const throttles = [0, 0, 0, 0, 0, 0], runFlags = [false, false, false, false, false, false];
+
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.05, 20000);
+const v = new THREE.Vector3(), tmp = [0, 0, 0];
+const bodyPoint = (b, out) => { bodyDirToThreeLocal(b[0], b[1], b[2], tmp); return ship.localToWorld(out.set(tmp[0], tmp[1], tmp[2])); };
+const worldPoint = (e, out) => { enuToThree(e[0], e[1], e[2], tmp); return out.set(tmp[0], tmp[1], tmp[2]); };
+// Catalog cameras (docs/protocol/camera_stream.md) plus a few inspection views.
+const VIEWS = {
+  bay: { body: true, position: [3.3, 0, 4.2], target: [0, 0, 1.2], up: [0, 0, 1], fov: 75 },
+  below: { body: true, position: [3.6, 1.5, -1.4], target: [0, 0, -2.2], up: [0, 0, 1], fov: 70 },
+  aft: { body: true, position: [-5.2, 0, 12], target: [-4.6, 0, 0], up: [-1, 0, 0], fov: 70 },
+  inside: { body: true, position: [0.2, 1.75, -4], target: [0, 1.5, -12], up: [1, 0, 0], fov: 75 },
+  close: { rel: [-26, -22, -2], target: [0, 0, -8], fov: 40 },
+  side: { rel: [0, -34, -11], target: [0, 0, -11], fov: 45 },
+  wide: { abs: [-140, -170, 6], target: [0, 0, 26], fov: 40, track: true },
+  tracker: { abs: [-900, -1200, 15], target: [0, 0, 6], fov: 3.2, track: true },
+  pad: { abs: [-20, -15, 5], target: [0, 0, 2], fov: 55, track: false, lookAt: [0, 0, 3] },
+  pin: { body: true, position: [0, 4.8, 36], target: [0, 7, 31], up: [0, 0, 1], fov: 70 },
+  tower: { abs: [52, 0, 146], lookAt: [42, 0, 75], up: [-1, 0, 0], fov: 35 },
+};
+function placeCamera(name, aspect) {
+  const view = VIEWS[name];
+  camera.aspect = aspect;
+  camera.fov = view.fov;
+  camera.near = view.body ? 0.05 : 0.5;
+  camera.updateProjectionMatrix();
+  camera.up.set(0, 1, 0);
+  if (view.body) {
+    bodyPoint(view.position, camera.position);
+    bodyDirToThreeLocal(view.up[0], view.up[1], view.up[2], tmp);
+    camera.up.set(tmp[0], tmp[1], tmp[2]).applyQuaternion(ship.quaternion);
+    camera.lookAt(bodyPoint(view.target, v));
+  } else if (view.rel) {
+    worldPoint([view.rel[0], view.rel[1], view.rel[2] + state.alt], camera.position);
+    camera.lookAt(worldPoint([view.target[0], view.target[1], view.target[2] + state.alt], v));
+  } else {
+    worldPoint(view.abs, camera.position);
+    if (view.up) { enuToThree(view.up[0], view.up[1], view.up[2], tmp); camera.up.set(tmp[0], tmp[1], tmp[2]); }
+    camera.lookAt(view.track ? bodyPoint(view.target, v) : worldPoint(view.lookAt, v));
+  }
+  camera.updateMatrixWorld(true);
+}
+
+const down = new THREE.Vector3(), exitWorld = new THREE.Vector3(), q = new THREE.Quaternion();
+state.plumes = num('plumes', 1);
+state.lightOn = 1;
+function applyState() {
+  ship.position.set(0, state.alt, 0);
+  ship.rotation.set(0, 0, state.tilt * Math.PI / 180);
+  ship.updateMatrixWorld(true);
+  for (let i = 0; i < 3; i++) {
+    plumes[i].object.getWorldPosition(exitWorld);
+    down.set(0, -1, 0).applyQuaternion(plumes[i].object.getWorldQuaternion(q));
+    const running = i < state.engines && state.thr > 0;
+    const groundDistance = down.y < -0.05 ? exitWorld.y / -down.y : Infinity;
+    plumes[i].update({ throttle: state.thr, running, time: state.t,
+      ambientPressureRatio: state.pa, groundDistance });
+    if (!state.plumes) plumes[i].object.visible = false;
+    throttles[i] = state.thr;
+    runFlags[i] = running;
+  }
+  if (plumeLight) {
+    plumeLight.update({ throttles, running: state.lightOn ? runFlags : 0, time: state.t, ambientPressureRatio: state.pa,
+      groundDistance: down.y < -0.05 ? exitWorld.y / -down.y : Infinity });
+  }
+}
+
+const sensor = createSensorPass(renderer);
+const rect = { x: 0, y: 0, width: 0, height: 0 };
+function draw() {
+  applyState();
+  const W = innerWidth, H = innerHeight;
+  const names = state.view === 'grid' ? ['bay', 'aft', 'wide', 'tracker'] : [state.view];
+  const cols = names.length > 1 ? 2 : 1, rows = Math.ceil(names.length / cols);
+  for (let i = 0; i < names.length; i++) {
+    rect.width = W / cols; rect.height = H / rows;
+    rect.x = (i % cols) * rect.width; rect.y = H - (Math.floor(i / cols) + 1) * rect.height;
+    placeCamera(names[i], rect.width / rect.height);
+    if (state.sensor) {
+      sensor.render(scene, camera, rect, { time: state.t, frameSeq: state.frame, cameraIndex: i, linkQuality: state.q });
+    } else {
+      renderer.setViewport(rect.x, rect.y, rect.width, rect.height);
+      renderer.setScissor(rect.x, rect.y, rect.width, rect.height);
+      renderer.setScissorTest(true);
+      renderer.render(scene, camera);
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, W, H);
+    }
+  }
+  document.getElementById('label').textContent =
+    state.view + '  throttle ' + Math.round(state.thr * 100) + '%  link ' + state.q + (modelUsed ? '' : '  (stand-in hull)');
+}
+
+const pixel = new Uint8Array(4);
+const gl = renderer.getContext();
+window.demo = {
+  render(changes) { Object.assign(state, changes || {}); draw(); },
+  // Reads the whole canvas right after a draw; returns an FNV-1a hash.
+  hash() {
+    draw();
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    const data = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    let hash = 2166136261;
+    for (let i = 0; i < data.length; i++) hash = Math.imul(hash ^ data[i], 16777619);
+    return hash >>> 0;
+  },
+  // Mean time [ms] of one full redraw, forcing the GPU to finish with a one pixel read.
+  time(frames, changes) {
+    Object.assign(state, changes || {});
+    draw();
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    const start = performance.now();
+    for (let i = 0; i < frames; i++) {
+      state.frame++;
+      draw();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    }
+    return (performance.now() - start) / frames;
+  },
+  info() {
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return { gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown', modelUsed,
+      memory: { ...renderer.info.memory }, programs: renderer.info.programs.length };
+  },
+  state, renderer, scene, camera, plumes, plumeLight, sensor,
+};
+draw();
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); draw(); });
+window.demoReady = true;
+</script>
+</body>
+</html>

@@ -201,10 +201,50 @@ export const CONSTANTS = {
   "rvacAzimuthFirstDeg": 150,
   "rvacAzimuthStepDeg": 120,
   "rvacRadius": 3.6,
-  "gimbalLimitDeg": 15
+  "gimbalLimitDeg": 15,
+  "flapCount": 4
 };
 
 export const RECORDS = {
+  "flap_position": {
+    "name": "flap_position",
+    "title": "Flap position record",
+    "size": 12,
+    "description": "Per-flap commanded and measured fold angle in the flap status packet. Fold angle 0 is fully extended; positive folds toward the leeward side.",
+    "fields": [
+      {
+        "name": "valid",
+        "type": "u8",
+        "offset": 0,
+        "size": 1,
+        "description": "flap position sensor reading is valid",
+        "boolean": true
+      },
+      {
+        "name": "pad",
+        "type": "pad",
+        "count": 3,
+        "offset": 1,
+        "size": 3
+      },
+      {
+        "name": "command",
+        "type": "f32",
+        "offset": 4,
+        "size": 4,
+        "unit": "rad",
+        "description": "fold angle command of the flight computer; 0 and meaningless while the packet's `commanded` is false"
+      },
+      {
+        "name": "angle",
+        "type": "f32",
+        "offset": 8,
+        "size": 4,
+        "unit": "rad",
+        "description": "actual fold angle, measured by the flap position sensor (not the command); 0 while `valid` is false"
+      }
+    ]
+  },
   "gnc_engine": {
     "name": "gnc_engine",
     "title": "Engine command record",
@@ -1210,8 +1250,53 @@ export const PACKETS = {
         "description": "catch window tilt limit"
       }
     ]
+  },
+  "flap_status": {
+    "name": "flap_status",
+    "title": "Flap status",
+    "apid": 305,
+    "userDataLength": 52,
+    "description": "Body flap commands and measured positions from the flap position sensors (`FlapFeedbackModel`). The hop flight software does not command the flaps, so `commanded` is false and the vehicle holds them at its default angle. No alarm limits: there is no sourced value for them.",
+    "rate": {
+      "kind": "cycles",
+      "period": 10
+    },
+    "fields": [
+      {
+        "name": "commanded",
+        "type": "u8",
+        "offset": 0,
+        "size": 1,
+        "description": "the flight computer is commanding the flaps; false: the vehicle holds its default angle and the `command` fields mean nothing",
+        "boolean": true
+      },
+      {
+        "name": "pad",
+        "type": "pad",
+        "count": 3,
+        "offset": 1,
+        "size": 3
+      },
+      {
+        "name": "flaps",
+        "type": "record:flap_position",
+        "count": 4,
+        "offset": 4,
+        "size": 48,
+        "description": "per flap: forward left, forward right, aft left, aft right"
+      }
+    ]
   }
 };
+
+// Record flap_position (12 bytes) at byte offset `o` of the user data.
+function decodeFlapPosition(dv, o) {
+  return {
+    valid: dv.getUint8(o) !== 0,
+    command: dv.getFloat32(o + 4, false),
+    angle: dv.getFloat32(o + 8, false),
+  };
+}
 
 // Record gnc_engine (16 bytes) at byte offset `o` of the user data.
 function decodeGncEngine(dv, o) {
@@ -1395,6 +1480,14 @@ export function decodeCatchConfig(dv) {
   };
 }
 
+// 0x131 Flap status (52 bytes).
+export function decodeFlapStatus(dv) {
+  return {
+    commanded: dv.getUint8(0) !== 0,
+    flaps: [decodeFlapPosition(dv, 4), decodeFlapPosition(dv, 16), decodeFlapPosition(dv, 28), decodeFlapPosition(dv, 40)],
+  };
+}
+
 // Decoders and user data lengths by APID.
 export const DECODERS = {
   0x100: decodeFswStatus,
@@ -1406,6 +1499,7 @@ export const DECODERS = {
   0x140: decodeGnss,
   0x160: decodeCatchStatus,
   0x161: decodeCatchConfig,
+  0x131: decodeFlapStatus,
 };
 export const USER_LENGTH = {
   0x100: 20,
@@ -1417,9 +1511,10 @@ export const USER_LENGTH = {
   0x140: 56,
   0x160: 40,
   0x161: 80,
+  0x131: 52,
 };
 
-export const DICTIONARY_HASH = 0x32D2E442;  // FNV-1a 32 of the canonical dictionary JSON
+export const DICTIONARY_HASH = 0xF7BC6C70;  // FNV-1a 32 of the canonical dictionary JSON
 
 // Flat tables, the same content as sim_server/include/sim/server/ground/TelemetryTables.generated.hpp.
 // PARAMS[i]: {path, apid, offset, type, bit, limitIndex, unit}; offset is a byte offset into the user data;
@@ -1585,6 +1680,19 @@ export const PARAMS = [
   {path: "catch_config.windowAlong", apid: 353, offset: 68, type: "F32", bit: 0, limitIndex: -1, unit: "m"},
   {path: "catch_config.windowSink", apid: 353, offset: 72, type: "F32", bit: 0, limitIndex: -1, unit: "m/s"},
   {path: "catch_config.windowTilt", apid: 353, offset: 76, type: "F32", bit: 0, limitIndex: -1, unit: "rad"},
+  {path: "flap_status.commanded", apid: 305, offset: 0, type: "Bool", bit: 0, limitIndex: -1, unit: ""},
+  {path: "flap_status.flaps[0].valid", apid: 305, offset: 4, type: "Bool", bit: 0, limitIndex: -1, unit: ""},
+  {path: "flap_status.flaps[0].command", apid: 305, offset: 8, type: "F32", bit: 0, limitIndex: -1, unit: "rad"},
+  {path: "flap_status.flaps[0].angle", apid: 305, offset: 12, type: "F32", bit: 0, limitIndex: -1, unit: "rad"},
+  {path: "flap_status.flaps[1].valid", apid: 305, offset: 16, type: "Bool", bit: 0, limitIndex: -1, unit: ""},
+  {path: "flap_status.flaps[1].command", apid: 305, offset: 20, type: "F32", bit: 0, limitIndex: -1, unit: "rad"},
+  {path: "flap_status.flaps[1].angle", apid: 305, offset: 24, type: "F32", bit: 0, limitIndex: -1, unit: "rad"},
+  {path: "flap_status.flaps[2].valid", apid: 305, offset: 28, type: "Bool", bit: 0, limitIndex: -1, unit: ""},
+  {path: "flap_status.flaps[2].command", apid: 305, offset: 32, type: "F32", bit: 0, limitIndex: -1, unit: "rad"},
+  {path: "flap_status.flaps[2].angle", apid: 305, offset: 36, type: "F32", bit: 0, limitIndex: -1, unit: "rad"},
+  {path: "flap_status.flaps[3].valid", apid: 305, offset: 40, type: "Bool", bit: 0, limitIndex: -1, unit: ""},
+  {path: "flap_status.flaps[3].command", apid: 305, offset: 44, type: "F32", bit: 0, limitIndex: -1, unit: "rad"},
+  {path: "flap_status.flaps[3].angle", apid: 305, offset: 48, type: "F32", bit: 0, limitIndex: -1, unit: "rad"},
 ];
 
 export const LIMITS = [
@@ -1619,4 +1727,5 @@ export const PACKET_DEFS = [
   {apid: 320, name: "gnss", userDataLength: 56, periodSec: 0.1, firstParam: 106, paramCount: 12},
   {apid: 352, name: "catch_status", userDataLength: 40, periodSec: 0.1, firstParam: 118, paramCount: 19},
   {apid: 353, name: "catch_config", userDataLength: 80, periodSec: 1, firstParam: 137, paramCount: 20},
+  {apid: 305, name: "flap_status", userDataLength: 52, periodSec: 0.1, firstParam: 157, paramCount: 13},
 ];

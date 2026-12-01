@@ -9,14 +9,22 @@ put it at 3d_model/source/. Run from the repo root, with embedded scripts disabl
 Output frame: Blender axes equal the sim body axes (+x windward/heat shield, +z nose, metres, origin on the
 centreline at the lowest point), which the glTF exporter turns into +Y up, body +y = -Z (web/js/frames.js).
 The source file is never saved.
+
+The Ship's engine bay (the bay_* nodes) is built by engine_bay.py next to this file. It is a visual estimate,
+not SpaceX data.
 """
 
 import math
 import os
+import sys
 
 import bmesh
 import bpy
 from mathutils import Matrix, Vector
+
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+import engine_bay  # noqa: E402
 
 OUT_DIR = os.path.join(os.getcwd(), "web", "assets", "models")
 
@@ -58,6 +66,7 @@ PALETTE = {
     "engine_dark": ((0.040, 0.037, 0.035), 0.35, 0.50),
     "engine_metal": ((0.22, 0.19, 0.17), 0.80, 0.40),
     "light": ((0.62, 0.62, 0.63), 0.80, 0.40),
+    **engine_bay.PALETTE,
 }
 
 
@@ -286,6 +295,7 @@ def join(scene, objects, name):
 
 
 def export(scene, path):
+    """Exports the scene. Meshes named bay_* get baked ambient occlusion as vertex colours."""
     bpy.context.window.scene = scene
     for obj in list(scene.collection.objects):
         if obj.type == "MESH":
@@ -294,8 +304,18 @@ def export(scene, path):
             if obj.name.split(".")[0] == "hull":
                 apply_modifiers([obj])
                 print("NORMALS %s: %d skin corners made radial" % (obj.name, exact_cylinder_normals(obj)))
+    bay = [o for o in scene.collection.objects if o.type == "MESH" and o.name.startswith("bay_")]
+    if bay:
+        # Static occluders only: the sea-level engines gimbal, so they cast no baked shadow.
+        occluders = [o for o in scene.collection.objects
+                     if o.type == "MESH" and not o.name.startswith("engine_SL")]
+        for obj in occluders:
+            apply_modifiers([obj])
+        bpy.context.view_layer.update()
+        engine_bay.bake_ambient_occlusion(bay, occluders)
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_active_scene=True, export_yup=True,
                               export_apply=True, export_texcoords=False, export_animations=False,
+                              export_vertex_color="ACTIVE" if bay else "MATERIAL",
                               export_cameras=False, export_lights=False, export_extras=False)
     depsgraph = bpy.context.evaluated_depsgraph_get()
     total = 0
@@ -316,7 +336,8 @@ def build_ship():
         target = SHIP_HULL_TRIS if source == SHIP_HULL[0] else None
         parts.append(new_object(scene, source + "_part", mesh, Vector((0.0, 0.0, 0.0)), target))
     apply_modifiers(parts)
-    join(scene, parts, "hull")
+    hull = join(scene, parts, "hull")
+    bay_source = engine_bay.split_source_interior(hull)
     for source in SHIP_FLAPS:
         mesh, pivot = baked_mesh(source, SHIP_BASE_Z)
         lo, hi = bounds(mesh)
@@ -324,9 +345,12 @@ def build_ship():
         # Looking from the leeward side (body -x) toward the nose, L is body +y.
         side = "L" if (lo.y + hi.y) > 0 else "R"
         new_object(scene, "flap_%s_%s" % (fore, side), mesh, pivot)
+    pivots = {"SL": [], "RV": []}
     for name, source, xy in assign_engines(SHIP_SL, "SL", SHIP_BASE_Z) + assign_engines(SHIP_RV, "RV", SHIP_BASE_Z):
-        _, moved = add_engine(scene, name, source, SHIP_BASE_Z, SHIP_ENGINE_TRIS, xy)
+        engine, moved = add_engine(scene, name, source, SHIP_BASE_Z, SHIP_ENGINE_TRIS, xy)
+        pivots["SL" if "_SL" in name else "RV"].append(engine.location.copy())
         print("ENGINE %s from '%s', moved %.2f m onto the sim gimbal point" % (name, source, moved))
+    engine_bay.build(scene, bay_source, pivots["SL"], pivots["RV"], material)
     export(scene, os.path.join(OUT_DIR, "ship.glb"))
 
 

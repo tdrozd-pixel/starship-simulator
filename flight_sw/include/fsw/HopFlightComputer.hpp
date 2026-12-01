@@ -47,7 +47,7 @@ enum class LandingMode : int {
 struct CatchConfig {
     double seat[3] = {42.0, 0.0, 45.25};  // [m] east, north, seated base altitude
     double approachDir[2] = {1.0, 0.0};   // [] unit vector east, north (the tower side; defines along/lateral)
-    double pinHeight = 31.0;              // [m] catch pin height above the base
+    double pinHeight = 38.6;              // [m] catch pin height above the base
     // The pin midpoint (body +z * pinHeight) leads the IMU point through tilt. Guidance steers the pin midpoint to
     // the seat using its horizontal offset from the IMU point, first-order filtered with this time constant.
     // Placeholder tuning, chosen from 100-seed batches: the raw offset (0) and 0.5 to 1 s hurt the head wind case
@@ -362,6 +362,7 @@ private:
     AltimeterSample lastAltimeter_;
     GimbalFeedbackSample gimbalFeedback_;
     EngineFeedbackSample engineFeedback_;
+    FlapFeedbackSample flapFeedback_;
     GnssSample lastGnss_;  // latest accepted solution
     bool gnssNew_ = false;
 };

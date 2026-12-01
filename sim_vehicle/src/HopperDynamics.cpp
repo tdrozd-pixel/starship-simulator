@@ -19,6 +19,7 @@ HopperDeriv operator+(const HopperDeriv& a, const HopperDeriv& b) {
     r.propellantMassDot = a.propellantMassDot + b.propellantMassDot;
     r.throttleDot = a.throttleDot + b.throttleDot;
     r.gimbalDot = a.gimbalDot + b.gimbalDot;
+    r.flapDot = a.flapDot + b.flapDot;
     return r;
 }
 
@@ -31,6 +32,7 @@ HopperDeriv operator*(double s, const HopperDeriv& d) {
     r.propellantMassDot = s * d.propellantMassDot;
     r.throttleDot = s * d.throttleDot;
     r.gimbalDot = s * d.gimbalDot;
+    r.flapDot = s * d.flapDot;
     return r;
 }
 
@@ -44,6 +46,7 @@ HopperState addScaled(const HopperState& x, const HopperDeriv& dx, double h) {
     r.propellantMass = x.propellantMass + h * dx.propellantMassDot;
     r.throttle = x.throttle + h * dx.throttleDot;
     r.gimbal = x.gimbal + h * dx.gimbalDot;
+    r.flapAngle = x.flapAngle + h * dx.flapDot;
     return r;
 }
 
@@ -52,6 +55,20 @@ namespace {
 double firstOrderRate(double current, double target, double timeConstant, double rateLimit) {
     const double rate = (target - current) / timeConstant;
     return std::clamp(rate, -rateLimit, rateLimit);
+}
+
+// Flight condition for SimpleDrag, same definitions as aero::AeroOutput. Reporting only.
+void flightCondition(const Eigen::Vector3d& airVelocityBody, const env::AtmosphereSample& air, double machLimit,
+                     aero::AeroOutput& out) {
+    const double speed = airVelocityBody.norm();
+    if (speed < 1e-6) {
+        return;
+    }
+    out.angleOfAttack = std::atan2(airVelocityBody.head<2>().norm(), airVelocityBody.z());
+    out.aeroRoll = std::atan2(airVelocityBody.y(), airVelocityBody.x());
+    out.mach = speed / air.speedOfSound;
+    out.dynamicPressure = 0.5 * air.density * speed * speed;
+    out.outsideValidity = out.mach > machLimit;
 }
 
 }  // namespace
@@ -82,6 +99,7 @@ HopperState HopperDynamics::stateOnPad(const HopperParams& params, const Eigen::
     s.attitude = attitude;
     s.propellantMass = params.initialPropellant;
     s.position = baseEnu + attitude * Eigen::Vector3d(0.0, 0.0, params.cgHeight());
+    s.flapAngle.setConstant(params.flapDefaultAngle);
     return s;
 }
 
@@ -104,6 +122,9 @@ HopperDynamics::HopperDynamics(const HopperParams& params, const HopperState& in
         throttleTau_[i] = sea ? params_.throttleTimeConstant : params_.rvacThrottleTimeConstant;
         throttleRate_[i] = sea ? params_.throttleRateLimit : params_.rvacThrottleRateLimit;
         maxAmbientPressure_[i] = sea ? std::numeric_limits<double>::infinity() : params_.rvacMaxAmbientPressure;
+    }
+    if (params_.aeroModel == AeroModelType::Component) {
+        componentAero_ = std::make_unique<aero::ComponentAero>(params_.aero, params_.aeroDispersions);
     }
     onGround_ = baseHeightOf(x_) <= 1e-9;
     maxAltitude_ = std::max(0.0, baseHeightOf(x_));
@@ -157,7 +178,8 @@ Eigen::Matrix3d HopperDynamics::inertia(double propellantMass) const {
     return Eigen::Vector3d(transverse, transverse, axial).asDiagonal();
 }
 
-HopperDeriv HopperDynamics::derivatives(const HopperState& x, const ActuatorCommandMsg& u) const {
+HopperDeriv HopperDynamics::derivatives(const HopperState& x, const ActuatorCommandMsg& u,
+                                        aero::AeroOutput* aeroOut) const {
     HopperDeriv d;
     const double mass = params_.dryMass + std::max(0.0, x.propellantMass);
     const Eigen::Matrix3d R = x.attitude.toRotationMatrix();
@@ -186,19 +208,54 @@ HopperDeriv HopperDynamics::derivatives(const HopperState& x, const ActuatorComm
         massFlow += throttle * ratedVacuumThrust_[i] / (vacuumIsp_[i] * env::kStandardGravity);
     }
 
-    // Aerodynamics (placeholder for item 17): axial drag on the base area plus
-    // cross-flow drag on the side area, acting at the center of pressure.
+    // Flap actuators come first: the aerodynamics needs the actual flap rates.
+    for (int i = 0; i < aero::kFlapCount; ++i) {
+        const double target = u.flapsCommanded
+                                  ? std::clamp(u.flapAngle[i], params_.flapMinAngle, params_.flapMaxAngle)
+                                  : params_.flapDefaultAngle;
+        d.flapDot[i] = firstOrderRate(x.flapAngle[i], target, params_.flapTimeConstant, params_.flapRateLimit);
+    }
+
     const Eigen::Vector3d airVelocityBody = R.transpose() * (x.velocity - weather_.wind);
-    const double axialSpeed = airVelocityBody.z();
-    const Eigen::Vector3d crossflow(airVelocityBody.x(), airVelocityBody.y(), 0.0);
-    const double baseArea = std::numbers::pi * params_.radius * params_.radius;
-    const double sideArea = 2.0 * params_.radius * params_.length;
-    const Eigen::Vector3d aeroBody =
-        Eigen::Vector3d(0.0, 0.0, -0.5 * air.density * params_.axialDragCoefficient * baseArea * std::abs(axialSpeed) * axialSpeed) -
-        0.5 * air.density * params_.crossflowDragCoefficient * sideArea * crossflow.norm() * crossflow;
-    const Eigen::Vector3d cpFromCg(0.0, 0.0, params_.centerOfPressureHeight - massProperties_.cgHeight);
-    forceBody += aeroBody;
-    torqueBody += cpFromCg.cross(aeroBody);
+    if (componentAero_ == nullptr) {
+        // SimpleDrag (placeholder for item 17): axial drag on the base area plus
+        // cross-flow drag on the side area, acting at the center of pressure.
+        const double axialSpeed = airVelocityBody.z();
+        const Eigen::Vector3d crossflow(airVelocityBody.x(), airVelocityBody.y(), 0.0);
+        const double baseArea = std::numbers::pi * params_.radius * params_.radius;
+        const double sideArea = 2.0 * params_.radius * params_.length;
+        const Eigen::Vector3d aeroBody =
+            Eigen::Vector3d(0.0, 0.0, -0.5 * air.density * params_.axialDragCoefficient * baseArea * std::abs(axialSpeed) * axialSpeed) -
+            0.5 * air.density * params_.crossflowDragCoefficient * sideArea * crossflow.norm() * crossflow;
+        const Eigen::Vector3d cpFromCg(0.0, 0.0, params_.centerOfPressureHeight - massProperties_.cgHeight);
+        forceBody += aeroBody;
+        torqueBody += cpFromCg.cross(aeroBody);
+        if (aeroOut != nullptr) {
+            *aeroOut = aero::AeroOutput{};
+            aeroOut->force = aeroBody;
+            aeroOut->moment = cpFromCg.cross(aeroBody);
+            flightCondition(airVelocityBody, air, params_.aero.machLimit, *aeroOut);
+        }
+    } else {
+        // Component model: body strips and flaps at the actual angles and rates.
+        aero::AeroInput in;
+        in.airVelocity = airVelocityBody;
+        in.angularRate = x.angularRate;
+        in.cgHeight = massProperties_.cgHeight;
+        in.density = air.density;
+        in.speedOfSound = air.speedOfSound;
+        for (int i = 0; i < aero::kFlapCount; ++i) {
+            in.flapAngle[i] = x.flapAngle[i];
+            in.flapRate[i] = d.flapDot[i];
+        }
+        aero::AeroOutput out;
+        componentAero_->evaluate(in, out);
+        forceBody += out.force;
+        torqueBody += out.moment;
+        if (aeroOut != nullptr) {
+            *aeroOut = out;
+        }
+    }
 
     Eigen::Vector3d forceWorld = R * forceBody + mass * gravity_.acceleration(x.position);
 
@@ -280,7 +337,7 @@ void HopperDynamics::prepare(double t) {
         }
     }
 
-    lastDeriv_ = derivatives(x_, command_);
+    lastDeriv_ = derivatives(x_, command_, &aeroOutput_);
 }
 
 Eigen::Vector3d HopperDynamics::specificForceBody() const {
@@ -310,6 +367,7 @@ void HopperDynamics::integrate(double t, double dt) {
     }
     x_.propellantMass = std::max(0.0, x_.propellantMass);
     x_.throttle = x_.throttle.cwiseMax(0.0);
+    x_.flapAngle = x_.flapAngle.cwiseMax(params_.flapMinAngle).cwiseMin(params_.flapMaxAngle);
 
     applyGroundContact(t + dt);
     maxAltitude_ = std::max(maxAltitude_, baseHeightOf(x_));

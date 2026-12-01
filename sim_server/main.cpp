@@ -7,6 +7,9 @@
 //   sim_server --epoch 2026-11-26T12:30:00Z   UTC instant of sim time zero (metadata only)
 //   sim_server --archive-dir DIR | --no-archive   per-run telemetry archive (default ./archive/)
 //   sim_server --landing pad            land on the pad center instead of the tower catch (default catch)
+//   sim_server --video-outage ground:20:5   lose every frame of a camera video link (vehicle or ground)
+//                                       captured in a window of sim time (start, duration [s]); repeatable
+//                                       up to 4 times. Test and demonstration hook, off by default
 //
 // On first run Windows may ask to allow the firewall for Private networks so
 // other devices on the LAN can connect.
@@ -27,10 +30,12 @@
 #include "sim/server/GroundService.hpp"
 #include "sim/server/JsonMessages.hpp"
 #include "sim/server/NetUtil.hpp"
+#include "sim/server/SceneRing.hpp"
 #include "sim/server/SimRunner.hpp"
 #include "sim/server/SnapshotRing.hpp"
 #include "sim/server/TelemetryRing.hpp"
 #include "sim/server/TruthServer.hpp"
+#include "sim/server/VideoOutageArg.hpp"
 #include "sim/vehicle/TowerParams.hpp"
 
 #ifdef _WIN32
@@ -77,6 +82,7 @@ void printUsage() {
         "usage: sim_server [--port N] [--host ADDR] [--web-root DIR] [--seed N]\n"
         "                  [--ideal-sensors] [--landing pad|catch] [--time-scale X] [--autostart]\n"
         "                  [--epoch YYYY-MM-DDThh:mm:ssZ] [--archive-dir DIR] [--no-archive]\n"
+        "                  [--video-outage vehicle|ground:START_S:DURATION_S]   (up to 4 times)\n"
         "                  [--ground-selftest]   (test hook: enables /api/v1/selftest/*, never in production)");
 }
 
@@ -91,6 +97,7 @@ int main(int argc, char** argv) {
     sim::server::Epoch epoch = sim::server::parseEpochOrThrow(sim::server::kDefaultEpochUtc);
 
     try {
+        int videoOutages = 0;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
             auto next = [&]() -> std::string {
@@ -126,6 +133,17 @@ int main(int argc, char** argv) {
                 groundConfig.archiveDir = next();
             } else if (arg == "--no-archive") {
                 groundConfig.archive = false;
+            } else if (arg == "--video-outage") {
+                const std::string value = next();
+                const auto parsed = sim::server::parseVideoOutage(value);
+                if (!parsed) {
+                    throw std::invalid_argument("--video-outage must be vehicle|ground:startSeconds:durationSeconds, got " +
+                                                value);
+                }
+                if (++videoOutages > sim::vehicle::kMaxVideoOutages) {
+                    throw std::invalid_argument("--video-outage can be given at most 4 times");
+                }
+                runnerConfig.hop.videoLinks[static_cast<std::size_t>(parsed->linkId)].addOutage(parsed->outage);
             } else if (arg == "--ground-selftest") {
                 groundConfig.selfTest = true;
             } else if (arg == "--autostart") {
@@ -160,6 +178,7 @@ int main(int argc, char** argv) {
 
         sim::server::SnapshotRing ring;
         sim::server::TelemetryRing telemetryRing;
+        sim::server::SceneRing sceneRing;
         sim::server::TruthServer* serverPtr = nullptr;  // set before the runner starts
         runnerConfig.clientPresent = [&serverPtr] { return serverPtr != nullptr && serverPtr->clientCount() > 0; };
         runnerConfig.onWaitingForClient = [] {
@@ -168,7 +187,7 @@ int main(int argc, char** argv) {
         };
         sim::server::GroundService ground(groundConfig);
         runnerConfig.onRunStart = [&ground](const sim::server::RunInfo& info) { ground.beginRun(info); };
-        sim::server::SimRunner runner(runnerConfig, ring, telemetryRing);
+        sim::server::SimRunner runner(runnerConfig, ring, telemetryRing, &sceneRing);
 
         sim::server::HelloInfo hello;
         const sim::vehicle::HopperParams& vehicle = runnerConfig.hop.vehicle;
@@ -199,7 +218,8 @@ int main(int argc, char** argv) {
 
         sim::server::TruthServer server(
             serverConfig, ring, telemetryRing, [&runner] { return runner.runId(); }, [&runner] { runner.requestRestart(); }, hello,
-            &ground);
+            &ground,
+            sim::server::CameraSource{&sceneRing, runnerConfig.hop.videoLinks, sim::vehicle::cameraCatalog(vehicle)});
 
         serverPtr = &server;
         std::signal(SIGINT, onSignal);
@@ -232,6 +252,13 @@ int main(int argc, char** argv) {
         } else {
             std::puts("Telemetry archive: off");
         }
+        for (const sim::vehicle::VideoLinkSpec& link : runnerConfig.hop.videoLinks) {
+            for (int i = 0; i < link.outageCount; ++i) {
+                const sim::vehicle::VideoOutage& o = link.outages[static_cast<std::size_t>(i)];
+                std::printf("Video outage (test hook): %s link from T+%.3g s for %.3g s\n", link.name, o.start,
+                            o.duration);
+            }
+        }
         if (groundConfig.selfTest) {
             std::puts("WARNING: --ground-selftest is on (test hook, not for production).");
         }
@@ -251,6 +278,9 @@ int main(int argc, char** argv) {
         std::printf("Telemetry frames dropped (ring full): %llu, dropped for slow clients: %llu\n",
                     static_cast<unsigned long long>(runner.droppedTelemetry()),
                     static_cast<unsigned long long>(server.telemetryDroppedForClients()));
+        std::printf("Camera frames dropped (ring full): %llu, dropped for slow clients: %llu\n",
+                    static_cast<unsigned long long>(runner.droppedSceneFrames()),
+                    static_cast<unsigned long long>(server.cameraDroppedForClients()));
         std::fflush(stdout);
         gMainDone = true;
         return runner.failed() ? EXIT_FAILURE : EXIT_SUCCESS;

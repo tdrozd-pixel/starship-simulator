@@ -4,6 +4,7 @@
 #include <numbers>
 
 #include "sim/env/Geodesy.hpp"
+#include "sim/vehicle/aero/AeroParams.hpp"
 
 namespace sim::vehicle {
 
@@ -17,6 +18,11 @@ constexpr int kSeaLevelEngineCount = 3;
 constexpr int kRvacCount = 3;
 constexpr int kEngineCount = kSeaLevelEngineCount + kRvacCount;
 constexpr int kFirstRvac = kSeaLevelEngineCount;
+
+// Aerodynamic model of the vehicle dynamics. SimpleDrag (default): axial plus cross-flow drag on a
+// fixed center of pressure, flaps have no effect. Component: body strips plus four flaps
+// (sim/vehicle/aero/ComponentAero.hpp, docs/aero_component_model_plan.md).
+enum class AeroModelType { SimpleDrag, Component };
 
 // Starship V3 Ship in a hop configuration (in the spirit of the SN5/SN6 150 m hops),
 // flying on its three sea-level Raptor 3 engines with a partial propellant load.
@@ -37,7 +43,9 @@ constexpr int kFirstRvac = kSeaLevelEngineCount;
 // publish them). Their mass is in dryMass (not added again). The hop never lights them: a
 // vacuum nozzle at sea level suffers flow separation, modeled as a start inhibit above an
 // ambient pressure threshold.
-// Not modeled yet: flaps, RCS, legs.
+// Flaps move and act on the vehicle only with the Component aerodynamic model (placeholder
+// actuators: no torque limit, power draw, flap mass or flap inertia).
+// Not modeled yet: RCS, legs.
 struct HopperParams {
     const char* name = "Starship V3 Ship, hop configuration";
 
@@ -92,10 +100,26 @@ struct HopperParams {
     double gimbalRateLimit = 20.0 * kDegToRad;  // [rad/s] estimate
     double gimbalTimeConstant = 0.05;           // [s] estimate
 
-    // Aerodynamics (placeholder until the tables of build order item 17).
+    // Aerodynamics. The model is fixed for a run (the dynamics builds it in its constructor).
+    // Subsonic only in both models. TODO(phase 3, item 17): compressibility and CFD corrections.
+    AeroModelType aeroModel = AeroModelType::SimpleDrag;
+    // SimpleDrag only (placeholder).
     double axialDragCoefficient = 0.8;      // on the base area, estimate
     double crossflowDragCoefficient = 0.7;  // on length x diameter, estimate (supercritical cylinder)
     double centerOfPressureHeight = 26.0;   // [m] above base, estimate (mid-length, flaps ignored)
+    // Component only: estimates, see AeroParams.hpp. The body geometry there is separate from
+    // `length` and `radius` above.
+    aero::AeroParams aero;
+    aero::AeroDispersions aeroDispersions;  // multipliers; the default is nominal
+
+    // Flap actuators, the same for all four flaps. Fold angle 0 is fully extended, positive folds
+    // toward the leeward side. All values are estimates.
+    // TODO(phase 3, item 19): torque-limited stall. TODO(phase 5, item 27): power draw.
+    double flapMinAngle = 0.0;                    // [rad] estimate
+    double flapMaxAngle = 85.0 * kDegToRad;       // [rad] estimate
+    double flapRateLimit = 20.0 * kDegToRad;      // [rad/s] estimate
+    double flapTimeConstant = 0.1;                // [s] estimate
+    double flapDefaultAngle = 45.0 * kDegToRad;   // [rad] estimate: held while nothing commands the flaps
 
     // Sensor mounting (from base, body frame).
     double gnssAntennaPosition[3] = {0.0, 4.5, 46.0};  // [m] estimate: on the skin near the nose
@@ -104,7 +128,7 @@ struct HopperParams {
     // Catch pins (placeholder for the tower catch hardware). The real Ship has no catch pins
     // (the Booster catches on grid fin pins); two pins on the Ship are a HYPOTHETICAL ESTIMATE
     // so the tower arms have something to engage. Pin 0 sits on body +y, pin 1 on body -y.
-    double catchPinHeight = 31.0;   // [m] above the base, estimate: matches the flush fittings on the 3D Ship model
+    double catchPinHeight = 38.6;   // [m] above the base, from the 3D Ship model: arm top under the bracket below each forward flap
     // Stub length: the pins stand 2.5 m clear of the 4.5 m skin so the closed arms (inner edge at the arm tips
     // about 5.7 m from the axis, see TowerParams) clear the hull by more than 1 m while the Ship descends
     // between them. A smaller offset made the closed arm tips intersect the hull (about 1.5 m at 5.0 m).

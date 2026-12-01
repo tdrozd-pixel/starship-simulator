@@ -1,6 +1,7 @@
 #include "fsw/GncTelemetry.hpp"
 
 #include <algorithm>
+#include <tuple>
 
 #include "fsw/Ccsds.hpp"
 #include "fsw/TelemetryPackets.hpp"
@@ -205,6 +206,20 @@ void GncTelemetry::emit(Hal& hal, const GncTelemetryInput& in, uint32_t cycle, d
         k.windowTilt = toF32(c.windowTilt);
         tm::encode(k, begin(kCatchConfigSlot, apid::kCatchConfig, kCatchConfigLength, time));
         send(hal, kCatchConfigLength);
+    }
+
+    // Last, so that in a shared cycle it queues behind every other packet.
+    if (due(cycle, tm::kFlapStatusPeriodCycles)) {
+        tm::FlapStatus f;
+        f.commanded = in.command.flapsCommanded;
+        static_assert(std::tuple_size_v<decltype(f.flaps)> == static_cast<std::size_t>(kFlapCount));
+        for (std::size_t i = 0; i < f.flaps.size(); ++i) {
+            f.flaps[i].valid = in.flaps.valid[i];
+            f.flaps[i].command = toF32(in.command.flapsCommanded ? in.command.flapAngle[i] : 0.0);
+            f.flaps[i].angle = toF32(in.flaps.angle[i]);
+        }
+        tm::encode(f, begin(kFlapSlot, apid::kFlapStatus, kFlapStatusLength, time));
+        send(hal, kFlapStatusLength);
     }
 }
 

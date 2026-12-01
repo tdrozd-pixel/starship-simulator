@@ -82,6 +82,7 @@ std::size_t expectedLength(uint16_t apid) {
         case fsw::apid::kGnss: return ccsds::kHeaderSize + fsw::kGnssLength;
         case fsw::apid::kCatchStatus: return ccsds::kHeaderSize + fsw::kCatchStatusLength;
         case fsw::apid::kCatchConfig: return ccsds::kHeaderSize + fsw::kCatchConfigLength;
+        case fsw::apid::kFlapStatus: return ccsds::kHeaderSize + fsw::kFlapStatusLength;
         default: return 0;
     }
 }
@@ -142,6 +143,7 @@ public:
     fsw::GnssSample readGnss() override { return {}; }
     fsw::GimbalFeedbackSample readGimbalFeedback() override { return {}; }
     fsw::EngineFeedbackSample readEngineFeedback() override { return {}; }
+    fsw::FlapFeedbackSample readFlapFeedback() override { return {}; }
     void commandActuators(const fsw::ActuatorCommand&) override {}
     void publishTelemetry(const fsw::Telemetry&) override {}
     void downlink(const uint8_t* packet, std::size_t length) override {
@@ -228,7 +230,7 @@ int checkTelemetryStream(const HopScenarioOptions& options) {
     }
     CHECK(packetsOk);
     CHECK(satsOk);
-    CHECK(counts.size() == 9);
+    CHECK(counts.size() == 10);
     CHECK(minLatency >= 0.015);
     CHECK(maxLatency <= 0.035);
     uint64_t totalGaps = 0;
@@ -280,25 +282,39 @@ uint64_t fnv1a(uint64_t hash, const uint8_t* data, std::size_t length) {
 // approach funnel limit, so it depends on CatchConfig funnelBase/funnelSlope) and catch_config packets.
 // Re-recorded (hash was 0x3E50B2D4D7711264, count unchanged at 179) when the GNSS fusion became delayed-measurement: the on-pad navigation values and innovations changed.
 // The cut-off is ground receive time, so a change to the placeholder link latency also moves it. Update the constants only when the dictionary, those models or the link change on purpose.
-TEST_CASE(telemetry_stream_matches_golden) {
-    constexpr uint64_t kGoldenHash = 0xE37AB445DBD3BCB5ULL;  // catch_config carries the 31 m pin height
-    constexpr std::size_t kGoldenCount = 179;
+// Re-recorded (was 0xB33166BFD1B499B4, count 179) when the flap_status packet was added: 9 more packets, and
+// telemetry_stream_without_flap_status_matches_previous_golden shows that no other byte changed.
+namespace {
+
+// FNV-1a and count of the delivered packets with ground time below 0.9 s, skipping `skipApid` (0xFFFF: none).
+void checkGolden(uint16_t skipApid, uint64_t goldenHash, std::size_t goldenCount) {
     HopScenarioOptions options;
     const Run run = runHop(options, true);
     uint64_t hash = 0xCBF29CE484222325ULL;  // FNV offset basis
     std::size_t count = 0;
     for (const Captured& c : run.packets) {
-        if (c.groundTime >= 0.9) {
+        if (c.groundTime >= 0.9 || ccsds::readPrimaryHeader(c.bytes.data()).apid == skipApid) {
             continue;
         }
         hash = fnv1a(hash, c.bytes.data(), c.bytes.size());
         ++count;
     }
-    if (hash != kGoldenHash || count != kGoldenCount) {
+    if (hash != goldenHash || count != goldenCount) {
         std::printf("golden: count=%zu hash=0x%016llXULL\n", count, static_cast<unsigned long long>(hash));
     }
-    CHECK(count == kGoldenCount);
-    CHECK(hash == kGoldenHash);
+    CHECK(count == goldenCount);
+    CHECK(hash == goldenHash);
+}
+
+}  // namespace
+
+TEST_CASE(telemetry_stream_matches_golden) { checkGolden(0xFFFF, 0x1D478CECF9293129ULL, 188); }
+
+// The golden from before flap_status existed. Note that the placeholder link draws its loss and jitter per
+// packet in transmission order, so with the extra packet the same seed loses and delays other packets
+// differently over a whole flight; in this on-pad window the delivered set of the other packets is the same.
+TEST_CASE(telemetry_stream_without_flap_status_matches_previous_golden) {
+    checkGolden(fsw::apid::kFlapStatus, 0xB33166BFD1B499B4ULL, 179);
 }
 
 TEST_CASE(generated_user_data_lengths_match_the_documented_lengths) {

@@ -15,6 +15,9 @@ constexpr int kSeaLevelEngineCount = 3;  // gimbaled
 constexpr int kRvacCount = 3;            // not gimbaled
 constexpr int kEngineCount = kSeaLevelEngineCount + kRvacCount;
 constexpr int kFirstRvac = kSeaLevelEngineCount;  // index of the first RVac
+// Body flaps. Order everywhere: 0 forward left (left is body +y), 1 forward right, 2 aft left,
+// 3 aft right. Angles are fold angles: 0 is fully extended, positive folds toward the leeward side.
+constexpr int kFlapCount = 4;
 
 struct ImuSample {
     double stamp = 0.0;  // [s]
@@ -60,6 +63,13 @@ struct GimbalFeedbackSample {
     double yaw[kSeaLevelEngineCount] = {};    // about body y [rad]
 };
 
+// Measured flap fold angles from the flap position sensors.
+struct FlapFeedbackSample {
+    double stamp = 0.0;  // [s]
+    bool valid[kFlapCount] = {};
+    double angle[kFlapCount] = {};  // [rad]
+};
+
 // Engine controller state as reported by the engine.
 enum class EngineState : int {
     Off = 0,
@@ -91,6 +101,11 @@ struct GimbalCommand {
 struct ActuatorCommand {
     EngineCommand engines[kEngineCount];
     GimbalCommand gimbals[kSeaLevelEngineCount];
+    // Flap command. While flapsCommanded is false (the default) the vehicle holds its flaps at
+    // their default angle and flapAngle is ignored.
+    // TODO(phase 7, item 45): flap control allocation; no flight software commands the flaps yet.
+    bool flapsCommanded = false;
+    double flapAngle[kFlapCount] = {};  // commanded fold angle [rad]
 };
 
 struct Telemetry {
@@ -124,6 +139,7 @@ public:
     virtual GnssSample readGnss() = 0;
     virtual GimbalFeedbackSample readGimbalFeedback() = 0;
     virtual EngineFeedbackSample readEngineFeedback() = 0;
+    virtual FlapFeedbackSample readFlapFeedback() = 0;
     virtual void commandActuators(const ActuatorCommand& command) = 0;
     virtual void publishTelemetry(const Telemetry& telemetry) = 0;
     // Send one complete CCSDS packet down the telemetry link (fire and forget).

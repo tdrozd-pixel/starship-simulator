@@ -81,9 +81,20 @@
     {"name": "rvacAzimuthFirstDeg", "value": 150, "unit": "deg", "description": "Azimuth of the first RVac from body +x toward +y; RVac j sits at this plus rvacAzimuthStepDeg * j (60 deg off the sea-level engines).", "source": "sim_vehicle/include/sim/vehicle/HopperParams.hpp (estimate)"},
     {"name": "rvacAzimuthStepDeg", "value": 120, "unit": "deg", "description": "Azimuth step between RVacs.", "source": "sim_vehicle/include/sim/vehicle/HopperParams.hpp (estimate)"},
     {"name": "rvacRadius", "value": 3.6, "unit": "m", "description": "RVac distance from the vehicle axis.", "source": "sim_vehicle/include/sim/vehicle/HopperParams.hpp (estimate)"},
-    {"name": "gimbalLimitDeg", "value": 15, "unit": "deg", "description": "Gimbal deflection limit.", "source": "sim_vehicle/include/sim/vehicle/HopperParams.hpp (estimate)"}
+    {"name": "gimbalLimitDeg", "value": 15, "unit": "deg", "description": "Gimbal deflection limit.", "source": "sim_vehicle/include/sim/vehicle/HopperParams.hpp (estimate)"},
+    {"name": "flapCount", "value": 4, "unit": "", "description": "Body flaps. Flap indices 0 forward left (left is body +y), 1 forward right, 2 aft left, 3 aft right.", "source": "docs/vehicle_reference.md"}
   ],
   "records": {
+    "flap_position": {
+      "title": "Flap position record",
+      "description": "Per-flap commanded and measured fold angle in the flap status packet. Fold angle 0 is fully extended; positive folds toward the leeward side.",
+      "fields": [
+        {"name": "valid", "type": "u8", "boolean": true, "description": "flap position sensor reading is valid"},
+        {"name": "pad", "type": "pad", "count": 3},
+        {"name": "command", "type": "f32", "unit": "rad", "description": "fold angle command of the flight computer; 0 and meaningless while the packet's `commanded` is false"},
+        {"name": "angle", "type": "f32", "unit": "rad", "description": "actual fold angle, measured by the flap position sensor (not the command); 0 while `valid` is false"}
+      ]
+    },
     "gnc_engine": {
       "title": "Engine command record",
       "description": "Per-engine command in the guidance and control packet.",
@@ -301,6 +312,18 @@
         {"name": "windowAlong", "type": "f32", "unit": "m", "description": "catch window along limit"},
         {"name": "windowSink", "type": "f32", "unit": "m/s", "description": "catch window sink rate limit"},
         {"name": "windowTilt", "type": "f32", "unit": "rad", "description": "catch window tilt limit"}
+      ]
+    },
+    {
+      "name": "flap_status",
+      "title": "Flap status",
+      "apid": 305,
+      "rate": {"kind": "cycles", "period": 10},
+      "description": "Body flap commands and measured positions from the flap position sensors (`FlapFeedbackModel`). The hop flight software does not command the flaps, so `commanded` is false and the vehicle holds them at its default angle. No alarm limits: there is no sourced value for them.",
+      "fields": [
+        {"name": "commanded", "type": "u8", "boolean": true, "description": "the flight computer is commanding the flaps; false: the vehicle holds its default angle and the `command` fields mean nothing"},
+        {"name": "pad", "type": "pad", "count": 3},
+        {"name": "flaps", "type": "record:flap_position", "count": 4, "description": "per flap: forward left, forward right, aft left, aft right"}
       ]
     }
   ]

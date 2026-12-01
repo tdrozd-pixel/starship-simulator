@@ -54,7 +54,7 @@ export function createInterpolator(opts = {}) {
     engineThrottle: [0, 0, 0, 0, 0, 0], engineGimbalPitch: [0, 0, 0], engineGimbalYaw: [0, 0, 0],
     engineRun: [false, false, false, false, false, false],
     throttle: 0, gimbalPitch: 0, gimbalYaw: 0, propellantMass: 0, totalMass: 0,
-    armAngle: [0, 0], towerState: 0, catchResult: 0, caught: false, crashed: false,
+    armAngle: [0, 0], flapAngle: [0, 0, 0, 0], towerState: 0, catchResult: 0, caught: false, crashed: false,
     flags: 0, engineRunning: false, touchdown: false, halted: false, simTime: 0, runId: 0,
   };
 
@@ -119,6 +119,11 @@ export function createInterpolator(opts = {}) {
     for (let i = 0; i < 2; i++) {
       const x = a.armAngle ? a.armAngle[i] : 0, y = b.armAngle ? b.armAngle[i] : 0;
       out.armAngle[i] = l(x, y);
+    }
+    // Flap angles are linear and held when starved, like the arm angles; a sample without them counts as 0.
+    for (let i = 0; i < 4; i++) {
+      const x = a.flapAngle ? a.flapAngle[i] : 0, y = b.flapAngle ? b.flapAngle[i] : 0;
+      out.flapAngle[i] = l(x, y);
     }
     out.throttle = l(a.throttle, b.throttle);
     out.gimbalPitch = l(a.gimbalPitch, b.gimbalPitch);

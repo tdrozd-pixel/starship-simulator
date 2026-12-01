@@ -196,8 +196,10 @@ TEST_CASE(ground_service_hello_and_run_started_fields) {
     CHECK(hello.find("\"dictionaryHash\":" + std::to_string(gr::kDictionaryHash)) != std::string::npos);
     CHECK(hello.find("\"stale\":{\"256\":1,") != std::string::npos);   // 10 Hz: floor of 1 s
     CHECK(hello.find("\"257\":2.5") != std::string::npos);             // 1 Hz: 2.5 periods
-    CHECK(hello.find("\"353\":2.5}}") != std::string::npos);
+    CHECK(hello.find("\"353\":2.5") != std::string::npos);
+    CHECK(hello.find("\"305\":1}}") != std::string::npos);    // flap_status, 10 Hz, last in the dictionary
     CHECK(hello.find("\"catch_config\":353") != std::string::npos);
+    CHECK(hello.find("\"flap_status\":305") != std::string::npos);
     CHECK(makeTelemetryHello(7, 0.5).find("\"ground\"") == std::string::npos);
     CHECK(makeRunStarted(4, 1) == "{\"type\":\"run_started\",\"runId\":4,\"seed\":1}");
     CHECK(makeRunStarted(4) == "{\"type\":\"run_started\",\"runId\":4}");

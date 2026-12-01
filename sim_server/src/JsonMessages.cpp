@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include "sim/server/SceneWireFormat.hpp"
+
 namespace sim::server {
 namespace {
 
@@ -97,27 +99,20 @@ bool skipValue(std::string_view text, std::size_t& i) {
     return true;
 }
 
-}  // namespace
-
-std::string makeHello(const HelloInfo& info) {
-    std::string out = "{\"type\":\"hello\",\"protocol\":3,\"scenario\":\"hop\",\"runId\":";
-    out += std::to_string(info.runId);
-    out += ",\"baseRateHz\":1000,\"snapshotRateHz\":100,\"timeScale\":";
-    out += number(info.timeScale);
-    out += ",\"vehicle\":{\"name\":\"";
+// The "vehicle" member, shared by the truth and camera hellos.
+void appendVehicle(std::string& out, const HelloInfo& info) {
+    out += "\"vehicle\":{\"name\":\"";
     out += escapeJson(info.vehicleName);
     out += "\",\"length\":";
     out += number(info.vehicleLength);
     out += ",\"radius\":";
     out += number(info.vehicleRadius);
-    out += "},\"epochUtc\":\"";
-    out += escapeJson(info.epoch.utc);
-    out += "\",\"epochJd\":";
-    char jd[48];
-    const int jn = std::snprintf(jd, sizeof jd, "%.9f", info.epoch.jd);
-    out += jn > 0 ? std::string(jd, static_cast<std::size_t>(jn)) : std::string("0");
-    out += ",\"tower\":{";
-    const TowerInfo& t = info.tower;
+    out += "}";
+}
+
+// The "tower" member, shared by the truth and camera hellos.
+void appendTower(std::string& out, const TowerInfo& t) {
+    out += "\"tower\":{";
     out += "\"position\":[" + number(t.position[0]) + "," + number(t.position[1]) + "]";
     out += ",\"approachDir\":[" + number(t.approachDir[0]) + "," + number(t.approachDir[1]) + "]";
     const auto field = [&out](const char* key, double v) {
@@ -138,8 +133,98 @@ std::string makeHello(const HelloInfo& info) {
     field("armClosedAngle", t.armClosedAngle);
     field("pinHeight", t.pinHeight);
     field("pinOffset", t.pinOffset);
-    out += "}}";
+    out += "}";
+}
+
+std::string vector3(const double (&v)[3]) { return "[" + number(v[0]) + "," + number(v[1]) + "," + number(v[2]) + "]"; }
+
+void appendCamera(std::string& out, std::size_t index, const vehicle::CameraSpec& c) {
+    out += "{\"index\":" + std::to_string(index);
+    out += ",\"id\":\"" + escapeJson(c.id) + "\",\"name\":\"" + escapeJson(c.name) + "\"";
+    out += ",\"link\":" + std::to_string(c.link);
+    out += c.mount == vehicle::CameraMount::Body ? ",\"mount\":\"body\"" : ",\"mount\":\"world\"";
+    out += ",\"position\":" + vector3(c.position);
+    out += ",\"target\":" + vector3(c.target);
+    out += ",\"up\":" + vector3(c.up);
+    out += ",\"vfovDeg\":" + number(c.vfovDeg);
+    out += ",\"near\":" + number(c.nearClip);
+    out += ",\"far\":" + number(c.farClip);
+    out += ",\"width\":" + std::to_string(c.width) + ",\"height\":" + std::to_string(c.height);
+    out += c.track ? ",\"track\":true" : ",\"track\":false";
+    out += ",\"presets\":[";
+    bool first = true;
+    const auto preset = [&](uint32_t bit, const char* name) {
+        if ((c.presets & bit) != 0) {
+            out += first ? "\"" : ",\"";
+            out += name;
+            out += "\"";
+            first = false;
+        }
+    };
+    preset(vehicle::kPresetFlight, "flight");
+    preset(vehicle::kPresetProp, "prop");
+    preset(vehicle::kPresetGnc, "gnc");
+    preset(vehicle::kPresetStruct, "struct");
+    out += "]}";
+}
+
+}  // namespace
+
+std::string makeHello(const HelloInfo& info) {
+    std::string out = "{\"type\":\"hello\",\"protocol\":4,\"scenario\":\"hop\",\"runId\":";
+    out += std::to_string(info.runId);
+    out += ",\"baseRateHz\":1000,\"snapshotRateHz\":100,\"timeScale\":";
+    out += number(info.timeScale);
+    out += ",";
+    appendVehicle(out, info);
+    out += ",\"epochUtc\":\"";
+    out += escapeJson(info.epoch.utc);
+    out += "\",\"epochJd\":";
+    char jd[48];
+    const int jn = std::snprintf(jd, sizeof jd, "%.9f", info.epoch.jd);
+    out += jn > 0 ? std::string(jd, static_cast<std::size_t>(jn)) : std::string("0");
+    out += ",";
+    appendTower(out, info.tower);
+    out += "}";
     return out;
+}
+
+std::string makeCameraHello(const HelloInfo& info, const vehicle::VideoLinkSpecs& links,
+                            const vehicle::CameraCatalog& cameras, const ReplayAges& lastFrameAge) {
+    std::string out = "{\"type\":\"hello\",\"stream\":\"camera\",\"protocol\":";
+    out += std::to_string(kCameraProtocolVersion);
+    out += ",\"runId\":" + std::to_string(info.runId);
+    out += ",\"timeScale\":" + number(info.timeScale);
+    out += ",\"frameRateHz\":" + number(vehicle::kVideoFrameRateHz);
+    out += ",\"links\":[";
+    for (std::size_t i = 0; i < links.size(); ++i) {
+        out += i == 0 ? "{" : ",{";
+        out += "\"id\":" + std::to_string(i);
+        out += ",\"name\":\"" + escapeJson(links[i].name) + "\"";
+        out += ",\"frozenAfter\":" + number(links[i].frozenAfter);
+        out += ",\"noSignalAfter\":" + number(links[i].noSignalAfter);
+        if (lastFrameAge[i]) {
+            out += ",\"lastFrameAge\":" + number(*lastFrameAge[i]);
+        }
+        out += "}";
+    }
+    out += "],\"cameras\":[";
+    for (std::size_t i = 0; i < cameras.size(); ++i) {
+        if (i > 0) {
+            out += ",";
+        }
+        appendCamera(out, i, cameras[i]);
+    }
+    out += "],";
+    appendVehicle(out, info);
+    out += ",";
+    appendTower(out, info.tower);
+    out += "}";
+    return out;
+}
+
+std::string makeRunEnded(uint32_t runId) {
+    return "{\"type\":\"run_ended\",\"runId\":" + std::to_string(runId) + "}";
 }
 
 std::string makeRunStarted(uint32_t runId) {
@@ -157,7 +242,8 @@ std::string makeTelemetryHello(uint32_t runId, double timeScale, const std::stri
     out += number(timeScale);
     out += ",\"apids\":{\"fsw_status\":256,\"mission_config\":257,\"navigation\":272,"
            "\"guidance_control\":288,\"actuator_feedback\":304,\"gnss\":320,"
-           "\"engine_status\":336,\"catch_status\":352,\"catch_config\":353}";
+           "\"engine_status\":336,\"catch_status\":352,\"catch_config\":353,"
+           "\"flap_status\":305}";
     out += extraFields;
     out += "}";
     return out;

@@ -4,4 +4,6 @@ ship.glb and booster.glb in this folder are adapted from third-party work. The r
 
 Changes made: converted to glTF; rescaled and reoriented to the simulator's body frame; Ship engines moved to the simulator's gimbal points; booster engine plumbing and engine meshes decimated; procedural materials and textures replaced with plain materials; logo, serial number and other decals removed.
 
+Further changes to ship.glb (the engine bay inside the aft skirt, nodes named bay_*): the source's aft dome and inner skirt wall rebuilt with more vertices; its toroidal ring and skirt stiffener rings moved out of the hull node; three leftover stub pipes removed; the inner ends of small fittings that pass through the skirt shortened; new geometry added (skirt stringers and cable runs, engine thrust structure, gimbal blocks, actuator attach lugs, engine mounts and propellant feed lines); ambient occlusion baked into the bay_* nodes as vertex colours. This engine bay is a visual estimate made for the simulated cameras. It is not SpaceX data and does not describe the real vehicle, whose aft section is not public.
+
 This project is not affiliated with or endorsed by SpaceX or the model's author.

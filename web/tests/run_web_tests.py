@@ -16,6 +16,7 @@ import threading
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I drops the script dir
+import cameras_checks  # noqa: E402
 import gnc_checks  # noqa: E402
 
 WEB_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -74,13 +75,13 @@ def main():
 
         # 2. Cross-check decoder against Python packing
         # 24 byte header + 19 doubles = 176, 12 per-engine doubles = 272, plus 2 arm doubles, tower state
-        # and catch result = 296 (protocol v3)
-        fmt = "<4sHHIIQ" + "d" * 33 + "II"
-        assert struct.calcsize(fmt) == 296
-        vals = [12.345 + i * 1.7 for i in range(33)]
+        # and catch result = 296, plus 4 flap angles = 328 (protocol v4)
+        fmt = "<4sHHIIQ" + "d" * 33 + "II" + "d" * 4
+        assert struct.calcsize(fmt) == 328
+        vals = [12.345 + i * 1.7 for i in range(37)]
         flags = 5 | (1 << 3) | (1 << 8) | (1 << 9)  # halted + engine, engines 0 and 5 running, caught
-        raw = struct.pack(fmt, b"SSTR", 3, 1, 7, flags, 123456789012, *vals, 3, 1)
-        assert len(raw) == 296
+        raw = struct.pack(fmt, b"SSTR", 4, 1, 7, flags, 123456789012, *vals[:33], 3, 1, *vals[33:])
+        assert len(raw) == 328
         got = page.evaluate(
             """async (hex) => {
               const m = await import('/js/protocol.js');
@@ -91,7 +92,7 @@ def main():
                       isBig: typeof s.step === 'bigint',
                       f: [s.simTime, ...s.pos, ...s.vel, ...s.quat, ...s.angRate, s.throttle,
                           s.gimbalPitch, s.gimbalYaw, s.propellantMass, s.totalMass,
-                          ...s.engineThrottle, ...s.engineGimbalPitch, ...s.engineGimbalYaw, ...s.armAngle],
+                          ...s.engineThrottle, ...s.engineGimbalPitch, ...s.engineGimbalYaw, ...s.armAngle, ...s.flapAngle],
                       run: s.engineRun, tower: s.towerState, result: s.catchResult,
                       caught: s.caught, crashed: s.crashed};
             }""",
@@ -99,6 +100,8 @@ def main():
         )
         if got["kind"] != "snapshot" or got["runId"] != 7 or got["flags"] != flags or got["run"] != [True, False, False, False, False, True] or got["step"] != "123456789012" or not got["isBig"] or got["tower"] != 3 or got["result"] != 1 or not got["caught"] or got["crashed"]:
             fails.append(f"cross-check header mismatch: {got}")
+        if len(got["f"]) != len(vals):
+            fails.append(f"cross-check field count: js {len(got['f'])} py {len(vals)}")
         for i, (a, b) in enumerate(zip(got["f"], vals)):
             if not math.isclose(a, b, rel_tol=0, abs_tol=1e-12):
                 fails.append(f"cross-check field {i}: js {a} py {b}")
@@ -161,6 +164,8 @@ def main():
         gnc_checks.screens(browser, base, fails)
         gnc_checks.alarms(browser, base, fails)
         gnc_checks.perf(browser, base, fails)
+        # 6. Camera viewer: mocked camera stream.
+        cameras_checks.run(browser, base, fails)
         browser.close()
     srv.shutdown()
     if fails:

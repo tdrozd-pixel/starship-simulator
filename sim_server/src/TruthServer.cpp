@@ -18,10 +18,22 @@ using Clock = std::chrono::steady_clock;
 constexpr auto kRestartMinInterval = std::chrono::seconds(1);
 
 // civetweb's own directory redirect uses the configured authentication domain
-// as the host, which is wrong on a LAN, so /gnc gets a relative redirect instead.
-int gncRedirectHandler(mg_connection* conn, void*) {
+// as the host, which is wrong on a LAN, so /gnc and /cameras get a relative
+// redirect instead. `user` is the target path. The query string (for example
+// ?preset=prop) is kept; one with control characters is dropped.
+int directoryRedirectHandler(mg_connection* conn, void* user) {
+    const char* query = mg_get_request_info(conn)->query_string;
+    if (query != nullptr) {
+        for (const char* c = query; *c != '\0'; ++c) {
+            if (static_cast<unsigned char>(*c) < 0x20) {
+                query = nullptr;
+                break;
+            }
+        }
+    }
     mg_printf(conn,
-              "HTTP/1.1 302 Found\r\nLocation: /gnc/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+              "HTTP/1.1 302 Found\r\nLocation: %s%s%s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+              static_cast<const char*>(user), query != nullptr ? "?" : "", query != nullptr ? query : "");
     return 1;
 }
 
@@ -67,7 +79,7 @@ int apiHandler(mg_connection* conn, void* user) {
 
 TruthServer::TruthServer(const TruthServerConfig& config, SnapshotRing& ring, TelemetryRing& telemetryRing,
                          std::function<uint32_t()> currentRunId, std::function<void()> onRestart,
-                         const HelloInfo& helloTemplate, GroundService* ground)
+                         const HelloInfo& helloTemplate, GroundService* ground, const CameraSource& camera)
     : config_(config),
       ring_(ring),
       telemetryRing_(telemetryRing),
@@ -75,8 +87,10 @@ TruthServer::TruthServer(const TruthServerConfig& config, SnapshotRing& ring, Te
       onRestart_(std::move(onRestart)),
       helloTemplate_(helloTemplate),
       ground_(ground),
+      camera_(camera),
       truth_(kQueueCapacity, connections_, kMaxClients),
-      telemetry_(kTelemetryQueueCapacity, connections_, kMaxClients) {
+      telemetry_(kTelemetryQueueCapacity, connections_, kMaxClients),
+      video_(kCameraQueueCapacity, connections_, kMaxClients) {
     helloTemplate_.timeScale = config.timeScale;
     truth_.setJoinHook([this](std::vector<WsEndpoint::Item>& initial) { truthJoin(initial); });
     truth_.setTextHandler([this](std::string_view text) {
@@ -85,6 +99,8 @@ TruthServer::TruthServer(const TruthServerConfig& config, SnapshotRing& ring, Te
         }
     });
     telemetry_.setJoinHook([this](std::vector<WsEndpoint::Item>& initial) { telemetryJoin(initial); });
+    // No text handler: the camera stream ignores everything a client sends.
+    video_.setJoinHook([this](std::vector<WsEndpoint::Item>& initial) { cameraJoin(initial); });
     // A console cannot command anything; the only client messages are alarm acknowledgements.
     if (ground_ != nullptr) {
         ground_->setPublish([this](std::string json, bool essential) {
@@ -102,7 +118,11 @@ TruthServer::TruthServer(const TruthServerConfig& config, SnapshotRing& ring, Te
 
 TruthServer::~TruthServer() { stop(); }
 
-std::size_t TruthServer::clientCount() const { return truth_.clientCount() + telemetry_.clientCount(); }
+std::size_t TruthServer::clientCount() const {
+    return truth_.clientCount() + telemetry_.clientCount() + video_.clientCount();
+}
+
+uint64_t TruthServer::cameraDroppedForClients() const { return video_.droppedForClients(); }
 
 uint64_t TruthServer::droppedForClients() const { return truth_.droppedForClients(); }
 
@@ -117,6 +137,7 @@ void TruthServer::start() {
     mg_init_library(0);
 
     const std::string listening = config_.host + ":" + std::to_string(config_.port);
+    const std::string numThreads = std::to_string(kMaxClients + kHttpWorkers);
     const char* options[] = {"listening_ports",
                              listening.c_str(),
                              "document_root",
@@ -135,7 +156,7 @@ void TruthServer::start() {
                              "tcp_nodelay",
                              "1",
                              "num_threads",
-                             "32",
+                             numThreads.c_str(),
                              "static_file_max_age",
                              "0",  // dev server: always revalidate
                              "extra_mime_types",
@@ -148,9 +169,15 @@ void TruthServer::start() {
     if (ctx_ == nullptr) {
         throw std::runtime_error("cannot listen on " + listening + " (port in use or address not available)");
     }
-    mg_set_request_handler(ctx_, "/gnc$", gncRedirectHandler, nullptr);
+    static char gncRoot[] = "/gnc/";
+    static char camerasRoot[] = "/cameras/";
+    mg_set_request_handler(ctx_, "/gnc$", directoryRedirectHandler, gncRoot);
+    mg_set_request_handler(ctx_, "/cameras$", directoryRedirectHandler, camerasRoot);
     truth_.attach(ctx_, "/ws/truth");
     telemetry_.attach(ctx_, "/ws/telemetry");
+    if (camera_.ring != nullptr) {
+        video_.attach(ctx_, "/ws/camera");
+    }
     if (ground_ != nullptr) {
         mg_set_request_handler(ctx_, "/api/v1/", apiHandler, ground_);
     }
@@ -162,6 +189,9 @@ void TruthServer::start() {
     stopping_ = false;
     truthBroadcaster_ = std::thread([this] { truthBroadcasterMain(); });
     telemetryBroadcaster_ = std::thread([this] { telemetryBroadcasterMain(); });
+    if (camera_.ring != nullptr) {
+        cameraBroadcaster_ = std::thread([this] { cameraBroadcasterMain(); });
+    }
 }
 
 void TruthServer::stop() {
@@ -172,10 +202,14 @@ void TruthServer::stop() {
     if (telemetryBroadcaster_.joinable()) {
         telemetryBroadcaster_.join();
     }
+    if (cameraBroadcaster_.joinable()) {
+        cameraBroadcaster_.join();
+    }
     if (ctx_ != nullptr) {
         // Wake every sender; civetweb's close handler then joins each one.
         truth_.markAllDead();
         telemetry_.markAllDead();
+        video_.markAllDead();
         mg_stop(ctx_);
         ctx_ = nullptr;
     }
@@ -214,6 +248,33 @@ void TruthServer::telemetryJoin(std::vector<WsEndpoint::Item>& initial) {
     }
 }
 
+void TruthServer::cameraJoin(std::vector<WsEndpoint::Item>& initial) {
+    HelloInfo hello = helloTemplate_;
+    hello.runId = cameraRunId_ != 0 ? cameraRunId_ : currentRunId_();  // match the frames that follow
+    // How stale each replayed frame already is: a link may have been dead for a long time. Computed in the
+    // same critical section that picks the frames, so the ages belong to exactly those frames.
+    ReplayAges ages;
+    const Clock::time_point now = Clock::now();
+    for (std::size_t i = 0; i < latestScene_.size(); ++i) {
+        if (haveScene_[i]) {
+            ages[i] = std::chrono::duration<double>(now - latestSceneSent_[i]).count();
+        }
+    }
+    WsEndpoint::Item helloItem;
+    helloItem.text = makeCameraHello(hello, camera_.links, camera_.cameras, ages);
+    initial.push_back(std::move(helloItem));
+    for (std::size_t i = 0; i < latestScene_.size(); ++i) {
+        if (haveScene_[i]) {
+            initial.push_back(latestScene_[i]);
+        }
+    }
+    if (cameraRunEnded_) {
+        WsEndpoint::Item ended;
+        ended.text = makeRunEnded(cameraRunId_);
+        initial.push_back(std::move(ended));
+    }
+}
+
 bool TruthServer::acceptRestart() {
     const std::lock_guard<std::mutex> lock(restartMutex_);
     const Clock::time_point now = Clock::now();
@@ -230,6 +291,7 @@ bool TruthServer::acceptRestart() {
 }
 
 void TruthServer::enqueueSnapshot(const WireSnapshot& wire, bool essential) {
+    static_assert(kSnapshotWireSize <= WsEndpoint::kMaxBinary);
     WsEndpoint::Item item;
     item.binary = true;
     item.essential = essential;
@@ -286,8 +348,59 @@ void TruthServer::truthBroadcasterMain() {
     }
 }
 
+void TruthServer::cameraBroadcasterMain() {
+    constexpr auto kIdleSleep = std::chrono::milliseconds(2);
+    static_assert(kSceneFrameWireSize <= WsEndpoint::kMaxBinary);
+
+    SceneItem s;
+    WireSceneFrame wire{};
+
+    while (!stopping_) {
+        bool drained = false;
+        while (!stopping_ && camera_.ring->tryPop(s)) {
+            drained = true;
+            WsEndpoint::Item item;
+            if (s.kind == SceneItem::Kind::Frame) {
+                if (s.frame.linkId >= latestScene_.size()) {
+                    continue;
+                }
+                encodeSceneFrame(s.frame, wire);
+                item.binary = true;
+                item.size = wire.size();
+                std::copy(wire.begin(), wire.end(), item.data.begin());
+            } else {
+                item.essential = true;  // JSON messages are never dropped
+                item.text = s.kind == SceneItem::Kind::RunStarted ? makeRunStarted(s.runId) : makeRunEnded(s.runId);
+            }
+            // The join state update and the fan-out are one critical section, so a
+            // joining client sees a consistent picture.
+            const std::lock_guard<std::mutex> lock(video_.mutex());
+            switch (s.kind) {
+                case SceneItem::Kind::RunStarted:
+                    cameraRunId_ = s.runId;
+                    cameraRunEnded_ = false;
+                    haveScene_.fill(false);  // current run only
+                    break;
+                case SceneItem::Kind::Frame:
+                    latestScene_[s.frame.linkId] = item;
+                    haveScene_[s.frame.linkId] = true;
+                    latestSceneSent_[s.frame.linkId] = Clock::now();
+                    break;
+                case SceneItem::Kind::RunEnded:
+                    cameraRunEnded_ = true;
+                    break;
+            }
+            video_.enqueueAllLocked(item);
+        }
+        if (!drained) {
+            std::this_thread::sleep_for(kIdleSleep);
+        }
+    }
+}
+
 void TruthServer::telemetryBroadcasterMain() {
     constexpr auto kIdleSleep = std::chrono::milliseconds(2);
+    static_assert(kMaxGroundFrame <= WsEndpoint::kMaxBinary);
 
     TelemetryItem t;
     uint32_t lastRunId = 0;

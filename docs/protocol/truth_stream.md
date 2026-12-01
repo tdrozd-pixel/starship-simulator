@@ -1,8 +1,8 @@
-# Truth stream protocol, version 3
+# Truth stream protocol, version 4
 
 The truth stream carries simulated **truth** (not telemetry) from `sim_server` to visual clients: the outside view and the webcast HUD. Consoles never subscribe to it (see "Runtime architecture" in the top-level CLAUDE.md).
 
-Status: version 3, used by the hop scenario (Starship V3 Ship in hop configuration, three sea-level Raptors; the three Raptor Vacuum engines are in the model and in the frame but are not fired in the hop) with the catch tower (a hypothetical estimate, see `sim_vehicle/include/sim/vehicle/TowerParams.hpp`). Version 2 added per-engine actual throttle, gimbal and running state to version 1; version 3 adds the catch tower state (actual arm angles, tower state machine, catch result, caught and crashed flags) and a `tower` geometry object in `hello`. See "Versioning" for the migration.
+Status: version 4, used by the hop scenario (Starship V3 Ship in hop configuration, three sea-level Raptors; the three Raptor Vacuum engines are in the model and in the frame but are not fired in the hop) with the catch tower (a hypothetical estimate, see `sim_vehicle/include/sim/vehicle/TowerParams.hpp`). Version 2 added per-engine actual throttle, gimbal and running state to version 1; version 3 adds the catch tower state (actual arm angles, tower state machine, catch result, caught and crashed flags) and a `tower` geometry object in `hello`; version 4 adds the actual flap fold angles. See "Versioning" for the migration.
 
 ## Transport
 
@@ -31,12 +31,12 @@ After the run ends (`halted` flag set) the server keeps sending the final snapsh
 
 Run start: by default a run waits on the pad (no sim steps, no snapshots) until at least one client is connected, so the first viewer sees the run from T+0. `sim_server --autostart` starts runs immediately.
 
-Little-endian. Fixed size **296 bytes** (about 29.6 kB/s, 237 kbit/s per client at 100 Hz of sim time, plus WebSocket framing of about 2 to 6 bytes per message; version 1 was 176 bytes, version 2 was 272 bytes). Every `f64` sits at a multiple of 8.
+Little-endian. Fixed size **328 bytes** (about 32.8 kB/s, 262 kbit/s per client at 100 Hz of sim time, plus WebSocket framing of about 4 bytes per message; version 1 was 176 bytes, version 2 was 272 bytes, version 3 was 296 bytes). Every `f64` sits at a multiple of 8.
 
 | Offset | Type | Field | Units / notes |
 |---:|---|---|---|
 | 0 | u8[4] | magic | ASCII `SSTR` (0x53 0x53 0x54 0x52) |
-| 4 | u16 | protocolVersion | 3 |
+| 4 | u16 | protocolVersion | 4 |
 | 6 | u16 | messageType | 1 = TruthSnapshot |
 | 8 | u32 | runId | increments each time a run (re)starts |
 | 12 | u32 | flags | bit 0 engineRunning (any engine producing thrust), bit 1 touchdownOccurred, bit 2 halted (run finished), bits 3 to 8 per engine running flags (engine `i` is bit `3 + i`, engines numbered as below), bit 9 caught (the tower arms hold the Ship), bit 10 crashed (the Ship hit the tower or an arm; placeholder, the sim freezes in place); other bits 0 |
@@ -57,8 +57,9 @@ Little-endian. Fixed size **296 bytes** (about 29.6 kB/s, 237 kbit/s per client 
 | 272 | f64[2] | armAngle | **actual** catch arm angle psi [rad] of arm 0 (offset 272) and arm 1 (offset 280), measured from fully open (0) toward closed; see "Catch tower" |
 | 288 | u32 | towerState | 0 Open, 1 Closing, 2 Closed, 3 Holding, 4 Opening. 0 when the scenario has no tower |
 | 292 | u32 | catchResult | 0 None, 1 Caught, 2 ArmStrike, 3 TowerStrike. Latched at first contact; 0 when there is no tower |
+| 296 | f64[4] | flapAngle | **actual** flap fold angles [rad]: forward left (offset 296), forward right (304), aft left (312), aft right (320); see "Flaps" |
 
-The frame ends at byte 296 (every `f64` still sits at a multiple of 8). Engine numbering: 0 to 2 are the sea-level Raptors (SL1 to SL3, inner ring, gimbaled), 3 to 5 are the Raptor Vacuum engines (RV1 to RV3, outer ring, fixed, so there are no gimbal fields for them). Layout (body xy plane, azimuth from body +x toward +y, 120 degrees apart; values are estimates from `sim_vehicle/include/sim/vehicle/HopperParams.hpp`): SL ring radius 1.55 m at 90, 210, 330 degrees; RVac ring radius 3.6 m at 150, 270, 30 degrees. Engine `i` produces thrust only while its running flag is set.
+The frame ends at byte 328 (every `f64` still sits at a multiple of 8). Engine numbering: 0 to 2 are the sea-level Raptors (SL1 to SL3, inner ring, gimbaled), 3 to 5 are the Raptor Vacuum engines (RV1 to RV3, outer ring, fixed, so there are no gimbal fields for them). Layout (body xy plane, azimuth from body +x toward +y, 120 degrees apart; values are estimates from `sim_vehicle/include/sim/vehicle/HopperParams.hpp`): SL ring radius 1.55 m at 90, 210, 330 degrees; RVac ring radius 3.6 m at 150, 270, 30 degrees. Engine `i` produces thrust only while its running flag is set.
 
 Actuator fields are actual positions from the actuator models, never commanded values.
 
@@ -69,6 +70,12 @@ Gimbal sign convention (from `sim_vehicle/src/HopperDynamics.cpp`): with p = gim
 The browser truth view draws all six engines. Each sea-level nozzle and its plume follow that engine's own actual gimbal angles; each plume is scaled by that engine's own actual throttle and drawn only while its running flag is set. The Raptor Vacuum nozzles are fixed and drawn dark; their plumes appear only if their running flag is set. None of this uses flight-software commands.
 
 The server must serve `.js` as `text/javascript` (browsers refuse ES modules otherwise), plus `.html`, `.css`, `.json`, `.txt` and `.glb` with their standard types.
+
+## Flaps
+
+`flapAngle` holds the fold angle of the four body flaps, in the order forward left, forward right, aft left, aft right. Left is body +y. An angle of 0 is fully extended (the flap lies in the body y-z plane); a positive angle folds the flap toward the leeward side (body -x). The actuator range is 0 to 85 deg (about 1.4835 rad). These are actual positions from the actuator models, never commands. In the hop nothing commands the flaps, so all four stay at the default 45 deg (about 0.7854 rad). They act on the vehicle only with the component aerodynamic model, which the hop does not use.
+
+The range, the default and the hinge geometry are estimates (`sim_vehicle/include/sim/vehicle/HopperParams.hpp` and `aero/AeroParams.hpp`), not SpaceX data. A client's flap mesh may have a rest pose that is not 0; the client must apply that offset.
 
 ## Catch tower
 
@@ -95,7 +102,7 @@ The Ship pins (`pinHeight` above the base along body +z, `pinOffset` lateral fro
 ```json
 {
   "type": "hello",
-  "protocol": 3,
+  "protocol": 4,
   "scenario": "hop",
   "runId": 3,
   "baseRateHz": 1000,
@@ -117,7 +124,7 @@ The Ship pins (`pinHeight` above the base along body +z, `pinOffset` lateral fro
     "railHeight": 75,
     "armOpenAngle": 0.349066,
     "armClosedAngle": 0.083427,
-    "pinHeight": 31,
+    "pinHeight": 38.6,
     "pinOffset": 7
   }
 }
@@ -125,7 +132,7 @@ The Ship pins (`pinHeight` above the base along body +z, `pinOffset` lateral fro
 
 `epochUtc` and `epochJd` are the launch epoch: the UTC instant of sim time zero (snapshot `time` 0), as an ISO 8601 string `YYYY-MM-DDThh:mm:ss[.f]Z` and as a UTC Julian Date in days (at least 9 decimals). Set with `sim_server --epoch`; the default 2026-11-26T12:30:00Z is a placeholder for about the start of civil twilight at Starbase Pad 2 (TODO(phase 10, item 6): re-derive with the ephemeris module). Leap seconds are ignored (UTC is treated as uniform), and the epoch is metadata only until the Earth rotates in the sim (build order item 2): nothing in the flight or the snapshot changes with it. Added without a version bump because it only adds optional hello fields; clients ignore unknown hello fields.
 
-`tower` is required in version 3 (a server with no tower sends a degenerate object rather than omitting it). Keys, all in the world ENU frame:
+`tower` is required since version 3 (a server with no tower sends a degenerate object rather than omitting it). Keys, all in the world ENU frame:
 
 | Key | Units | Meaning |
 |---|---|---|
@@ -170,4 +177,8 @@ This is a session-control action. Today any client may send it. Restarts are coa
 
 Any change to the binary layout or to required JSON fields increments `protocolVersion`. Clients that see an unknown version show an error instead of guessing.
 
-Version 3 (this document) appends 24 bytes after `engineGimbalYaw` (`armAngle` f64[2], `towerState` u32, `catchResult` u32), defines flags bits 9 and 10, sets `hello.protocol` to 3 and adds the required `hello.tower` object. Every version 1 and 2 field keeps its offset, type and meaning. Version 2 appended 96 bytes after `totalMass` and defined flag bits 3 to 8. There is no negotiation and no compatibility mode: the server speaks only version 3 (`hello.protocol` and the binary `protocolVersion` field are both 3), the C++ decoder (`decodeSnapshot`) rejects frames with another version or length, and the bundled web client accepts only version 3 (a `hello` with another `protocol`, or a binary frame with another `protocolVersion`, is a fatal error shown on screen, with no reconnect loop). Migration: a version 2 client must read the new 24 bytes (or ignore them), accept version 3 in both places and read `hello.tower` before it can draw the tower; bandwidth rises from about 27 kB/s to about 29.6 kB/s per client (296 bytes at 100 Hz). A client and server from different versions are expected to be served together because `sim_server` serves the client from `web/`. The telemetry stream (`/ws/telemetry`) has its own version (still 1); its hello `apids` map gained `engine_status` (336), `catch_status` (352) and `catch_config` (353).
+Version 4 (this document) appends 32 bytes after `catchResult`: `flapAngle` f64[4] at offset 296, so the frame grows from 296 to 328 bytes. Bytes 0 to 295 are laid out as in version 3 (only the `protocolVersion` value changes), and no flag bit or required JSON key changes apart from `hello.protocol`, which becomes 4. There is no negotiation and no compatibility mode: the server speaks only version 4 (`hello.protocol` and the binary `protocolVersion` field are both 4), the C++ decoder (`decodeSnapshot`) rejects frames with another version or length, and the bundled web client accepts only version 4 (a `hello` with another `protocol`, or a binary frame with another `protocolVersion`, is a fatal error shown on screen, with no reconnect loop). Migration: a version 3 client must accept version 4 in both places and the new length, and may ignore the last 32 bytes; bandwidth rises from about 29.6 kB/s to about 32.8 kB/s per client (328 bytes at 100 Hz). A client and server from different versions are expected to be served together because `sim_server` serves the client from `web/`. The record-based redesign in `docs/launch_rendering_plan.md` is a later version (5).
+
+Version 3 appended 24 bytes after `engineGimbalYaw` (`armAngle` f64[2], `towerState` u32, `catchResult` u32), defined flags bits 9 and 10 and added the required `hello.tower` object. Every version 1 and 2 field kept its offset, type and meaning. Version 2 appended 96 bytes after `totalMass` and defined flag bits 3 to 8.
+
+The other streams have their own versions, which version 4 does not change: the telemetry stream (`/ws/telemetry`, still 1; its hello `apids` map gained `engine_status` (336), `catch_status` (352) and `catch_config` (353), and later `flap_status` (305)) and the camera scene stream (`/ws/camera`, `camera_stream.md`).

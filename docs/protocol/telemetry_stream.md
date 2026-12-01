@@ -40,10 +40,10 @@ Frame size = 24 + packetLength. Latency of a packet = groundReceiveTime - onboar
   "runId": 3,
   "timeScale": 1.0,
   "apids": { "fsw_status": 256, "mission_config": 257, "navigation": 272,
-             "guidance_control": 288, "actuator_feedback": 304, "gnss": 320,
+             "guidance_control": 288, "actuator_feedback": 304, "flap_status": 305, "gnss": 320,
              "engine_status": 336, "catch_status": 352, "catch_config": 353 },
   "ground": 1, "dictionaryVersion": 1, "dictionaryHash": 2863311530,
-  "stale": { "256": 1.0, "257": 2.5, "272": 1.0, "288": 1.0, "304": 1.0,
+  "stale": { "256": 1.0, "257": 2.5, "272": 1.0, "288": 1.0, "304": 1.0, "305": 1.0,
              "320": 1.0, "336": 1.0, "352": 1.0, "353": 2.5 }
 }
 ```
