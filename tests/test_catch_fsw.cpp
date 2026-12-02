@@ -31,6 +31,7 @@ public:
     fsw::GimbalFeedbackSample readGimbalFeedback() override { return gimbal; }
     fsw::EngineFeedbackSample readEngineFeedback() override { return engineFeedback; }
     fsw::FlapFeedbackSample readFlapFeedback() override { return {}; }
+    fsw::RcsFeedbackSample readRcsFeedback() override { return {}; }
     void publishTelemetry(const fsw::Telemetry&) override {}
     void downlink(const uint8_t* packet, std::size_t length) override { packets.emplace_back(packet, packet + length); }
 

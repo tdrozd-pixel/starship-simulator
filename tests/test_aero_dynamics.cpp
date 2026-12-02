@@ -415,6 +415,33 @@ TEST_CASE(drop_dispersions_only_when_asked) {
     CHECK(drawn.bodyCrossflow == expected.bodyCrossflow);
     CHECK(drawn.interference == expected.interference);
     CHECK(drawn.bodyLoadHeightShift == expected.bodyLoadHeightShift);
+    // The base-first multiplier has its own stream.
+    CHECK(none.baseFirstPotential == 1.0);
+    CHECK(drawn.baseFirstPotential == aero::drawBaseFirstDispersion(sim::deriveSeed(options.seed, "aero_base_first")));
+}
+
+// With the term off (the default) a dispersed drop ignores the base-first multiplier; with it on,
+// a base-first fall changes and stays deterministic.
+TEST_CASE(drop_base_first_term_acts_only_when_scaled) {
+    DropScenarioOptions options;
+    options.massCase = sim::vehicle::glideDropMassCase();
+    options.angleOfAttack = 125.0 * kDegToRad;
+    options.descentSpeed = 70.0;
+    DropScenario off = buildDropScenario(options);
+    options.vehicle.aeroDispersions.baseFirstPotential = 1.5;
+    DropScenario offDispersed = buildDropScenario(options);
+    options.vehicle.aero.baseFirstPotentialScale = 1.0;
+    DropScenario on = buildDropScenario(options);
+    DropScenario again = buildDropScenario(options);
+    for (int step = 0; step < 2000; ++step) {
+        off.sim->step();
+        offDispersed.sim->step();
+        on.sim->step();
+        again.sim->step();
+    }
+    CHECK(sameState(off.vehicle->state(), offDispersed.vehicle->state()));
+    CHECK(!sameState(off.vehicle->state(), on.vehicle->state()));
+    CHECK(sameState(on.vehicle->state(), again.vehicle->state()));
 }
 
 TEST_CASE(drop_scenario_follows_the_flap_script) {

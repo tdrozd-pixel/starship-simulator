@@ -28,6 +28,20 @@ void HorizontalEstimator::initialize(double east, double north, double positionS
     first.axis[1] = axis_[1];
 }
 
+void HorizontalEstimator::overrideState(double east, double north, double velocityEast, double velocityNorth,
+                                        double positionSigma, double velocitySigma) {
+    const double position[2] = {east, north};
+    const double velocity[2] = {velocityEast, velocityNorth};
+    for (int i = 0; i < 2; ++i) {
+        Axis& a = axis_[i];
+        a.x[0] = position[i];
+        a.x[1] = velocity[i];
+        a.p[0][0] = positionSigma * positionSigma;
+        a.p[1][1] = velocitySigma * velocitySigma;
+    }
+    initialized_ = true;
+}
+
 void HorizontalEstimator::predictAxes(Axis (&axes)[2], const double accel[2], double dt) const {
     const double q = config_.accelNoiseSigma * config_.accelNoiseSigma;
     const double qBias = config_.biasRandomWalk * config_.biasRandomWalk;

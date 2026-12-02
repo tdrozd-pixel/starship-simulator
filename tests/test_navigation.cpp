@@ -395,6 +395,7 @@ TEST_CASE(gnss_lever_arm_uses_the_attitude_at_the_time_of_validity) {
         fsw::GimbalFeedbackSample readGimbalFeedback() override { return {}; }
         fsw::EngineFeedbackSample readEngineFeedback() override { return {}; }
         fsw::FlapFeedbackSample readFlapFeedback() override { return {}; }
+        fsw::RcsFeedbackSample readRcsFeedback() override { return {}; }
         void commandActuators(const fsw::ActuatorCommand&) override {}
         void publishTelemetry(const fsw::Telemetry&) override {}
         void downlink(const uint8_t*, std::size_t) override {}

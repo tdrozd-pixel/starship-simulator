@@ -25,9 +25,14 @@ struct ImuSpec {
     double accelQuantum = 1.0e-3;       // [m/s^2]
     double gyroQuantum = 1.0e-6;        // [rad/s]
     bool ideal = false;                 // true: perfect truth, for controller tuning
+    // Mounting. false (default, the hop): the IMU reads at the CG. true: at mountPosition, with the
+    // rigid-body angular and centripetal acceleration terms about the live CG (estimate: 23.8 m up,
+    // on the axis).
+    bool mounted = false;
+    double mountPosition[3] = {0.0, 0.0, 23.8};  // from the base, body [m]
 };
 
-// IMU at the CG. TODO(phase 6, item 30): lever arm, misalignment, scale factor,
+// IMU at the CG, or at spec.mountPosition when spec.mounted. TODO(phase 6, item 30): misalignment, scale factor,
 // saturation, latency, flexible-body pickup, failure modes, redundant units.
 class ImuModel final : public Model {
 public:
@@ -205,6 +210,41 @@ private:
     FlapFeedbackMsg previous_;
     bool havePrevious_ = false;
     Channel<FlapFeedbackMsg>* out_ = nullptr;
+};
+
+// RCS instrumentation: a position switch on each thruster valve and a pressure transducer on each
+// gas supply. All values are estimates, not SpaceX parts.
+struct RcsFeedbackSpec {
+    double switchThreshold = 0.5;      // [fraction open] the switch reads open above this
+    double pressureNoiseSigma = 1.5e3;  // [Pa] 1 sigma, estimate
+    double pressureBiasSigma = 3.0e3;   // [Pa] per-transducer turn-on bias, 1 sigma, estimate
+    double pressureQuantum = 1.0e6 / 4096.0;  // [Pa] 12 bits over 10 bar, estimate
+    bool switchFailed[kRcsThrusterCapacity] = {};  // a failed switch reports invalid and closed
+    bool transducerFailed[kRcsSupplyCount] = {};   // a failed transducer reports invalid and 0 Pa
+    bool ideal = false;                 // true: exact truth, no latency, failures ignored
+};
+
+// Publishes RcsFeedbackMsg with one sample of latency, from the ACTUAL valve openings and supply
+// states. Noise is drawn for every transducer, failed or not, so a failure does not change the
+// other transducer's samples. Added to a scenario only when the vehicle has an RCS (without one it
+// reports everything invalid). The transducers saturate at 4095 quanta.
+// TODO(phase 6, item 33): drift, switch bounce, sticking, per-sensor mounting, failures in flight.
+class RcsFeedbackModel final : public Model {
+public:
+    RcsFeedbackModel(std::string name, double rateHz, const HopperDynamics& truth, RcsFeedbackSpec spec,
+                     uint64_t seed);
+
+    void initialize(Bus& bus) override;
+    void update(const StepContext& ctx) override;
+
+private:
+    const HopperDynamics& truth_;
+    RcsFeedbackSpec spec_;
+    Rng rng_;
+    double pressureBias_[kRcsSupplyCount] = {};  // [Pa]
+    RcsFeedbackMsg previous_;
+    bool havePrevious_ = false;
+    Channel<RcsFeedbackMsg>* out_ = nullptr;
 };
 
 // Engine controller feedback: measured throttle (flow) and engine state for all six engines.

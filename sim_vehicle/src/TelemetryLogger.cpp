@@ -1,7 +1,9 @@
 #include "sim/vehicle/TelemetryLogger.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
 #include <utility>
 
@@ -31,7 +33,19 @@ void TelemetryLogger::initialize(Bus& bus) {
                                       "aero_force_x_n", "aero_force_y_n", "aero_force_z_n", "aero_moment_x_nm",
                                       "aero_moment_y_nm", "aero_moment_z_nm", "cg_east", "cg_north", "cg_altitude",
                                       "cg_east_velocity", "cg_north_velocity", "cg_vertical_velocity", "q_w", "q_x",
-                                      "q_y", "q_z", "rate_x_deg_s", "rate_y_deg_s", "rate_z_deg_s"});
+                                      "q_y", "q_z", "rate_x_deg_s", "rate_y_deg_s", "rate_z_deg_s",
+                                      // Live mass properties, RCS and hull contact truth.
+                                      "cg_height_m", "inertia_transverse_kgm2", "inertia_axial_kgm2",
+                                      "header_propellant_kg", "main_propellant_kg", "rcs_commanded",
+                                      "rcs_command_mask", "rcs_valve_0", "rcs_valve_1", "rcs_valve_2",
+                                      "rcs_valve_3", "rcs_valve_4", "rcs_valve_5", "rcs_valve_6", "rcs_valve_7",
+                                      "rcs_valve_8", "rcs_valve_9", "rcs_valve_10", "rcs_valve_11",
+                                      "rcs_gas_header_kg", "rcs_gas_main_kg", "rcs_pressure_header_pa",
+                                      "rcs_pressure_main_pa", "rcs_gas_vented_kg", "rcs_force_x_n",
+                                      "rcs_force_y_n", "rcs_force_z_n", "rcs_torque_x_nm", "rcs_torque_y_nm",
+                                      "rcs_torque_z_nm", "hull_impact",
+                                      // 10 km flight: commanded engine mask (bit i engine i) and RCS valves commanded open.
+                                      "engine_cmd_mask", "rcs_open_count"});
     if (!ok) {
         throw std::runtime_error("TelemetryLogger: cannot open " + path_);
     }
@@ -47,6 +61,19 @@ void TelemetryLogger::update(const StepContext& ctx) {
     const Eigen::Vector2d gimbal = truth_.meanGimbal();  // actual [rad]
     const double cosTilt = std::clamp((s.attitude * Eigen::Vector3d::UnitZ()).z(), -1.0, 1.0);
     const aero::AeroOutput& loads = truth_.aeroOutput();  // at the state of this step's prepare()
+    const MassState massState = truth_.massState();
+    uint32_t rcsMask = 0;  // bit i: thruster i commanded open (index order as in fsw/Hal.hpp)
+    for (int i = 0; i < kRcsThrusterCapacity; ++i) {
+        rcsMask |= cmd.rcsCommanded && cmd.rcsOpen[i] ? 1u << i : 0u;
+    }
+    uint32_t engineMask = 0;
+    for (int i = 0; i < kEngineCount; ++i) {
+        engineMask |= cmd.engines[i].on ? 1u << i : 0u;
+    }
+    static_assert(fsw::kRcsThrusterCount == 12, "update the RCS valve columns");
+    const RcsValveVector& v = s.rcsValve;  // actual openings
+    const Eigen::Vector3d rcsForce = truth_.rcsForceBody();
+    const Eigen::Vector3d rcsTorque = truth_.rcsTorqueBody();
     csv_.row({ctx.t, base.z(), baseVelocity.z(), base.x(), base.y(), baseVelocity.x(), baseVelocity.y(),
               std::acos(cosTilt) * kRadToDeg, truth_.mass(), s.propellantMass,
               truth_.meanThrottle(), truth_.engineRunning() ? 1.0 : 0.0, cmd.engines[0].throttle,
@@ -62,7 +89,14 @@ void TelemetryLogger::update(const StepContext& ctx) {
               loads.outsideValidity ? 1.0 : 0.0, loads.force.x(), loads.force.y(), loads.force.z(), loads.moment.x(),
               loads.moment.y(), loads.moment.z(), s.position.x(), s.position.y(), s.position.z(), s.velocity.x(),
               s.velocity.y(), s.velocity.z(), s.attitude.w(), s.attitude.x(), s.attitude.y(), s.attitude.z(),
-              s.angularRate.x() * kRadToDeg, s.angularRate.y() * kRadToDeg, s.angularRate.z() * kRadToDeg});
+              s.angularRate.x() * kRadToDeg, s.angularRate.y() * kRadToDeg, s.angularRate.z() * kRadToDeg,
+              massState.cgHeight, massState.transverseInertia, massState.axialInertia, massState.headerPropellant,
+              massState.mainPropellant, cmd.rcsCommanded ? 1.0 : 0.0, static_cast<double>(rcsMask), v[0], v[1], v[2],
+              v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], s.rcsGas[0], s.rcsGas[1],
+              truth_.rcsSupplyPressure(0), truth_.rcsSupplyPressure(1), truth_.rcsGasVented(), rcsForce.x(),
+              rcsForce.y(), rcsForce.z(), rcsTorque.x(), rcsTorque.y(), rcsTorque.z(),
+              truth_.hullImpact().occurred ? 1.0 : 0.0, static_cast<double>(engineMask),
+              static_cast<double>(std::popcount(rcsMask))});
 }
 
 }  // namespace sim::vehicle

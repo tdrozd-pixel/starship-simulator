@@ -36,6 +36,10 @@ double circleArea(double diameter) noexcept { return 0.25 * std::numbers::pi * d
 ComponentAero::ComponentAero(const AeroParams& params, const AeroDispersions& dispersions)
     : params_(params), dispersions_(dispersions) {
     const int n = params_.stripCount;
+    // Written so that NaN is rejected too.
+    if (!(params_.baseFirstPotentialScale >= 0.0 && dispersions_.baseFirstPotential >= 0.0)) {
+        throw std::invalid_argument("aero: the base-first scale must not be negative");
+    }
     if (n < 1 || n > kMaxStrips) throw std::invalid_argument("aero: strip count out of range");
     for (int k = 1; k < n; ++k) {
         if (params_.stripDiameter[k] > params_.stripDiameter[k - 1]) {
@@ -54,6 +58,15 @@ ComponentAero::ComponentAero(const AeroParams& params, const AeroDispersions& di
         stripAreaChange_[k] = lowerArea - upperArea;
         lowerArea = upperArea;
     }
+
+    double volume = 0.0;  // [m^3]
+    for (int k = 0; k < n; ++k) {
+        volume += circleArea(params_.stripDiameter[k]) * params_.stripLength;
+    }
+    baseArea_ = circleArea(params_.stripDiameter[0]);
+    // V_body / A_base is measured from the NOSE APEX (TR R-474, eq. 2.14). For a plain cylinder
+    // this puts the force on the flat base.
+    baseFirstHeight_ = n * params_.stripLength - volume / baseArea_;
 }
 
 void ComponentAero::evaluate(const AeroInput& in, AeroOutput& out) const noexcept {
@@ -108,6 +121,33 @@ void ComponentAero::evaluate(const AeroInput& in, AeroOutput& out) const noexcep
 
         out.force += force;
         out.moment += r.cross(force);
+    }
+
+    // Base-first potential force, Jorgensen, NASA TR R-474, off unless the scale is set. Checked
+    // against the report: eq. 2.12 gives C_N = (A_b/A_r) sin(2 a') cos(a'/2) with
+    // a' = 180 deg - alpha, and eq. 2.14 puts that force V_body/A_b from the nose apex (the
+    // moment is that of the force times x_m - V/A_b, x_m from the apex), about 5.1 m above the
+    // base here. The report's sketch (b) points the normal force downstream,
+    // against the lateral velocity, so the term only removes energy. With
+    // sin(2 a') = 2 |u_z| |c| / V^2 the force is -rho A_b |u_z| cos(a'/2) c. The report gives
+    // no distribution along the body, so it is one lumped force on the axis, using the local
+    // velocity there. The fade-in over noseGate is our own numerical addition, as for the nose
+    // term. Its comparisons with data above 90 deg are at Mach 2.9 only: a sensitivity term.
+    // TODO(phase 3, item 17): replace with CFD corrections.
+    if (params_.baseFirstPotentialScale != 0.0) {
+        const Eigen::Vector3d r(0.0, 0.0, baseFirstHeight_ + dispersions_.bodyLoadHeightShift - in.cgHeight);
+        const Eigen::Vector3d uLocal = u + w.cross(r);
+        const double localSpeed = uLocal.norm();
+        const Eigen::Vector3d cross(uLocal.x(), uLocal.y(), 0.0);
+        if (uLocal.z() < 0.0 && cross.norm() >= kMinSpeed) {  // no force without a lateral speed
+            const double cosMirrored = std::min(-uLocal.z() / localSpeed, 1.0);  // cos(a') = -cos(alpha)
+            const double cosHalf = std::sqrt(0.5 * (1.0 + cosMirrored));
+            const double gate = smoothstep(0.0, params_.noseGate, cosMirrored);
+            const double scale = params_.baseFirstPotentialScale * dispersions_.baseFirstPotential;
+            const Eigen::Vector3d force = (-rho * scale * baseArea_ * -uLocal.z() * cosHalf * gate) * cross;
+            out.force += force;
+            out.moment += r.cross(force);
+        }
     }
 
     // Axial force on the centerline: no moment.
@@ -181,6 +221,12 @@ AeroDispersions drawDispersions(uint64_t seed) {
     d.interference = {interferenceFwd, interferenceFwd, interferenceAft, interferenceAft};
     d.bodyLoadHeightShift = draw(-1.5, 1.5);  // [m]
     return d;
+}
+
+double drawBaseFirstDispersion(uint64_t seed) {
+    constexpr double kHighest = 1.5;  // plan section 1, finding 4: uniform 0 to 1.5, an engineering guess
+    Rng rng(seed);
+    return kHighest * rng.uniform();
 }
 
 }  // namespace sim::vehicle::aero

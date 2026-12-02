@@ -83,35 +83,17 @@ Inertia singleColumnInertia(const MassCase& c) {
     return i;
 }
 
-Aero::Aero(const aero::AeroDispersions& dispersions, double baseFirstScale, const aero::AeroParams& params)
-    : model_(params, dispersions), baseFirstScale_(baseFirstScale) {
-    double squareSum = 0.0;  // [m^2]
-    for (int k = 0; k < params.stripCount; ++k) {
-        squareSum += params.stripDiameter[static_cast<std::size_t>(k)] * params.stripDiameter[static_cast<std::size_t>(k)];
-    }
-    const double d0 = params.stripDiameter[0];
-    baseArea_ = 0.25 * 3.14159265358979323846 * d0 * d0;
-    const double volumeOverArea = squareSum * params.stripLength / (d0 * d0);  // [m]
-    baseFirstHeight_ = params.stripCount * params.stripLength - volumeOverArea;
+namespace {
+
+aero::AeroParams withBaseFirst(aero::AeroParams params, double scale) {
+    params.baseFirstPotentialScale = scale;
+    return params;
 }
 
-void Aero::evaluate(const aero::AeroInput& in, aero::AeroOutput& out) const {
-    model_.evaluate(in, out);
-    if (baseFirstScale_ == 0.0) return;
-    const Eigen::Vector3d r(0.0, 0.0, baseFirstHeight_ + model_.dispersions().bodyLoadHeightShift - in.cgHeight);
-    const Eigen::Vector3d u = in.airVelocity + in.angularRate.cross(r);
-    const double lateral = std::hypot(u.x(), u.y());
-    if (!(u.z() < 0.0) || lateral < 1e-6) return;
-    const double mirrored = std::atan2(lateral, -u.z());  // [rad] 0 tail first, pi/2 broadside
-    // Same fade-in as the nose term, so force and slope stay continuous at 90 deg.
-    const double ramp = std::clamp(-u.z() / u.norm() / model_.params().noseGate, 0.0, 1.0);
-    const double gate = ramp * ramp * (3.0 - 2.0 * ramp);
-    const double normal = 0.5 * in.density * u.squaredNorm() * baseArea_ * std::sin(2.0 * mirrored) *
-                          std::cos(0.5 * mirrored) * gate * baseFirstScale_;  // [N]
-    const Eigen::Vector3d force = (-normal / lateral) * Eigen::Vector3d(u.x(), u.y(), 0.0);
-    out.force += force;
-    out.moment += r.cross(force);
-}
+}  // namespace
+
+Aero::Aero(const aero::AeroDispersions& dispersions, double baseFirstScale, const aero::AeroParams& params)
+    : model_(withBaseFirst(params, baseFirstScale), dispersions) {}
 
 aero::AeroInput flowInput(double speed, double alpha, double roll, double cg, double density, const Flaps& flaps,
                           const Eigen::Vector3d& rates) {

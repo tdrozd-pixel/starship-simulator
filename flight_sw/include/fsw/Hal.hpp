@@ -18,6 +18,16 @@ constexpr int kFirstRvac = kSeaLevelEngineCount;  // index of the first RVac
 // Body flaps. Order everywhere: 0 forward left (left is body +y), 1 forward right, 2 aft left,
 // 3 aft right. Angles are fold angles: 0 is fully extended, positive folds toward the leeward side.
 constexpr int kFlapCount = 4;
+// Reaction control thrusters (docs/rcs_design.md, section 2, for the layout and the index order:
+// 0..3 forward quad F1..F4, 4..5 nose vents N1 N2, 6..7 LOX tank pair L1 L2, 8..11 aft quad A1..A4).
+// The layout is the owner's thruster locations plus estimates; it is not SpaceX data.
+constexpr int kRcsThrusterCapacity = 16;  // array size of every per-thruster quantity
+constexpr int kRcsThrusterCount = 12;     // thrusters in the layout; indices 12..15 are unused
+constexpr int kRcsSupplyCount = 2;        // gas supplies, indexed by RcsSupply
+enum class RcsSupply : int {
+    Header = 0,  // header tank ullage gas (nose vents)
+    Main = 1,    // main tank ullage gas (all other thrusters)
+};
 
 struct ImuSample {
     double stamp = 0.0;  // [s]
@@ -70,6 +80,16 @@ struct FlapFeedbackSample {
     double angle[kFlapCount] = {};  // [rad]
 };
 
+// RCS sensing: a position switch on each thruster valve and a pressure transducer on each gas
+// supply. All default to invalid (no RCS fitted).
+struct RcsFeedbackSample {
+    double stamp = 0.0;  // [s]
+    bool thrusterValid[kRcsThrusterCapacity] = {};
+    bool open[kRcsThrusterCapacity] = {};  // measured: the valve is open (switch), never the command
+    bool supplyValid[kRcsSupplyCount] = {};
+    double supplyPressure[kRcsSupplyCount] = {};  // measured, absolute [Pa]
+};
+
 // Engine controller state as reported by the engine.
 enum class EngineState : int {
     Off = 0,
@@ -106,6 +126,12 @@ struct ActuatorCommand {
     // TODO(phase 7, item 45): flap control allocation; no flight software commands the flaps yet.
     bool flapsCommanded = false;
     double flapAngle[kFlapCount] = {};  // commanded fold angle [rad]
+    // RCS command. While rcsCommanded is false (the default) every thruster valve is commanded
+    // closed and rcsOpen is ignored. rcsOpen[i] true energizes valve i until the next command.
+    // The flight software allocator (fsw/ship/RcsAllocator.hpp) is responsible for pulse widths
+    // and minimum on time; the valve hardware has its own delay, rise time and minimum on time.
+    bool rcsCommanded = false;
+    bool rcsOpen[kRcsThrusterCapacity] = {};
 };
 
 struct Telemetry {
@@ -140,6 +166,7 @@ public:
     virtual GimbalFeedbackSample readGimbalFeedback() = 0;
     virtual EngineFeedbackSample readEngineFeedback() = 0;
     virtual FlapFeedbackSample readFlapFeedback() = 0;
+    virtual RcsFeedbackSample readRcsFeedback() = 0;
     virtual void commandActuators(const ActuatorCommand& command) = 0;
     virtual void publishTelemetry(const Telemetry& telemetry) = 0;
     // Send one complete CCSDS packet down the telemetry link (fire and forget).

@@ -80,6 +80,7 @@ TEST_CASE(catch_scenario_halts_and_is_deterministic) {
     CHECK(a.towerState <= static_cast<int>(sim::vehicle::TowerState::Opening));
     CHECK(a.result >= static_cast<int>(sim::vehicle::CatchResult::None));
     CHECK(a.result <= static_cast<int>(sim::vehicle::CatchResult::TowerStrike));
+    // The hop never enters the 10 km flight modes (11 to 15).
     CHECK(a.mode >= 0 && a.mode <= 10);
     CHECK(a.steps == b.steps);
     CHECK(a.towerState == b.towerState);

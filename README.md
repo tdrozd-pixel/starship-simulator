@@ -33,6 +33,7 @@ build/sim_cli/sim_cli --time-scale 0.25 --seed 42
 
 build/sim_server/sim_server --host 127.0.0.1   # outside view http://127.0.0.1:8080/, GNC console /gnc/
 build/sim_server/sim_server                    # LAN: binds 0.0.0.0:8080, prints a URL per address
+build/sim_server/sim_server --video-outage vehicle:12:5   # drop the onboard video link (camera viewer /cameras/)
 build/sim_server/sim_server --landing pad      # pad landing instead of the tower catch
 build/sim_server/sim_server --epoch 2026-11-26T12:30:00Z   # UTC instant of sim time zero (default shown, about civil dawn at Starbase; metadata only)
 ```

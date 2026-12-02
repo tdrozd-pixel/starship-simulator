@@ -39,7 +39,7 @@ const char* const kUsage =
     "  --density RHO         overrides the density, kg/m^3\n"
     "  --rates P,Q,R         body rates deg/s\n"
     "  --seed N              dispersion draw of master seed N, as a drop scenario makes it\n"
-    "  --base-first-term     add the omitted base-first potential force (sensitivity only)\n"
+    "  --base-first-term     turn on the base-first potential force (off by default, sensitivity only)\n"
     "  --base-first-scale X  the same, scaled by X (the 10 km plan disperses it 0 to 1.5)\n"
     "  --out FILE            CSV file (default stdout)\n"
     "study options: --draws N  --case NAME  --min-fold DEG  --max-fold DEG  --mean-fold DEG\n";

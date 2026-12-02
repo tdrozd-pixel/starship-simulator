@@ -49,6 +49,11 @@ public:
     // `time` [s] labels this first state in the history (the flight time of the fix being used).
     void initialize(double east, double north, double positionSigma, double time = 0.0);
     bool initialized() const { return initialized_; }
+    // Mirrors a solution computed elsewhere (the 10 km flight's navigation) into this filter so that
+    // readers of east(), velocityEast() ... see it. Not a filter step: no history, no covariance
+    // propagation. Not used by the Hop.
+    void overrideState(double east, double north, double velocityEast, double velocityNorth, double positionSigma,
+                       double velocitySigma);
 
     // Advances the state by dt [s] with the measured (rotated, apparent) horizontal acceleration
     // [m/s^2]. The overload without a time uses the internal clock (previous time + dt); the one

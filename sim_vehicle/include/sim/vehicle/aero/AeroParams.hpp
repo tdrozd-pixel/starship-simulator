@@ -48,6 +48,11 @@ struct AeroParams {
     double interferenceAft = 1.0;    // kappa, estimate
     double flapInPlaneSmoothing = 0.05;  // eps in the smoothed in-plane speed, numerical choice
     double machLimit = 0.5;          // validity flag only
+    // Base-first potential force (NASA TR R-474), a lumped reconstruction at V_body / A_base below
+    // the nose apex, about 5.1 m above the base (docs/flight10k_plan.md section 1, finding 4). 0 omits it (default, as before); the
+    // 10 km flight uses 1. A sensitivity term, not a validated model. The force is derived in
+    // ComponentAero.cpp (checked against eq. 2.12 and 2.14 of the report).
+    double baseFirstPotentialScale = 0.0;
 
     // Order: fwd L, fwd R, aft L, aft R. Forward area [m^2] and arm [m]: estimate from the mesh.
     // The forward flaps rest in the mesh at a mid fold of about 35 deg (34.6 and 35.1 deg measured
@@ -71,11 +76,16 @@ struct AeroDispersions {
     std::array<double, kFlapCount> flapSlope = {1.0, 1.0, 1.0, 1.0};
     std::array<double, kFlapCount> interference = {1.0, 1.0, 1.0, 1.0};
     double bodyLoadHeightShift = 0.0;  // [m], moves where the strip forces act
+    double baseFirstPotential = 1.0;   // multiplies baseFirstPotentialScale (drawBaseFirstDispersion)
 };
 
 // Draws uniform dispersions over the ranges of plan section 4 with sim::Rng. Interference is
 // independent between the forward and aft pairs and equal left/right. Same seed, same result.
 // Call at scenario build only; pass deriveSeed(masterSeed, "aero").
 AeroDispersions drawDispersions(uint64_t seed);
+
+// The base-first multiplier, uniform in 0 to 1.5, from its OWN stream so drawDispersions() and
+// every existing dispersed run stay unchanged. Pass deriveSeed(masterSeed, "aero_base_first").
+double drawBaseFirstDispersion(uint64_t seed);
 
 }  // namespace sim::vehicle::aero

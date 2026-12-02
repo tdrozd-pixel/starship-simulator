@@ -5,6 +5,7 @@
 #include <numbers>
 
 #include "fsw/EngineAllocator.hpp"
+#include "ship/ShipModules.hpp"
 
 namespace fsw {
 namespace {
@@ -133,6 +134,11 @@ const char* toString(HopMode mode) {
         case HopMode::CatchHold: return "CatchHold";
         case HopMode::CatchFinal: return "CatchFinal";
         case HopMode::Caught: return "Caught";
+        case HopMode::AscentPitchover: return "AscentPitchover";
+        case HopMode::Coast: return "Coast";
+        case HopMode::Glide: return "Glide";
+        case HopMode::Flip: return "Flip";
+        case HopMode::LandingBurn: return "LandingBurn";
     }
     return "Unknown";
 }
@@ -160,6 +166,9 @@ HopFlightComputer::HopFlightComputer(Hal& hal, HopConfig config)
         stagingPoint_[1] = c.seat[1] - c.approachDir[1] * scale;
         horizontalSpeedCap_ = c.horizontalSpeedCap;
     }
+    if (config_.profile == FlightProfile::Flight10k) {
+        initializeShip();
+    }
 }
 
 void HopFlightComputer::tick() {
@@ -171,27 +180,31 @@ void HopFlightComputer::tick() {
     engineFeedback_ = hal_.readEngineFeedback();
     flapFeedback_ = hal_.readFlapFeedback();  // downlinked only; the hop does not command the flaps
     gnssNew_ = false;
-    updateNavigation(t, dt);
-    updatePinOffset(dt);
-    updateModeLogic(t, dt);
+    if (ship_) {
+        tickShip(t, dt);  // 10 km flight: navigation, modes and the actuator command
+    } else {
+        updateNavigation(t, dt);
+        updatePinOffset(dt);
+        updateModeLogic(t, dt);
 
-    // Propellant bookkeeping from our own commands (no flow meter yet).
-    if (enginesOn_ && config_.vacuumIsp > 0.0) {
-        const double flowPerEngine = throttle_ * config_.vacuumThrust / (config_.vacuumIsp * config_.gravity);
-        propellantEstimate_ = std::max(0.0, propellantEstimate_ - kSeaLevelEngineCount * flowPerEngine * dt);
-    }
-    if (config_.rvacVacuumIsp > 0.0) {
-        // RVacs: from the previous cycle's command (they are off for the hop).
-        for (int i = kFirstRvac; i < kEngineCount; ++i) {
-            if (command_.engines[i].on) {
-                const double flow = command_.engines[i].throttle * config_.rvacVacuumThrust /
-                                    (config_.rvacVacuumIsp * config_.gravity);
-                propellantEstimate_ = std::max(0.0, propellantEstimate_ - flow * dt);
+        // Propellant bookkeeping from our own commands (no flow meter yet).
+        if (enginesOn_ && config_.vacuumIsp > 0.0) {
+            const double flowPerEngine = throttle_ * config_.vacuumThrust / (config_.vacuumIsp * config_.gravity);
+            propellantEstimate_ = std::max(0.0, propellantEstimate_ - kSeaLevelEngineCount * flowPerEngine * dt);
+        }
+        if (config_.rvacVacuumIsp > 0.0) {
+            // RVacs: from the previous cycle's command (they are off for the hop).
+            for (int i = kFirstRvac; i < kEngineCount; ++i) {
+                if (command_.engines[i].on) {
+                    const double flow = command_.engines[i].throttle * config_.rvacVacuumThrust /
+                                        (config_.rvacVacuumIsp * config_.gravity);
+                    propellantEstimate_ = std::max(0.0, propellantEstimate_ - flow * dt);
+                }
             }
         }
-    }
 
-    updateTvc();
+        updateTvc();
+    }
     hal_.commandActuators(command_);
 
     Telemetry tm;
@@ -684,6 +697,13 @@ void HopFlightComputer::updateModeLogic(double t, double dt) {
         case HopMode::Caught:
             updateCatchModes(t, dt);
             break;
+
+        case HopMode::AscentPitchover:  // 10 km flight only, sequenced in HopFlightComputerShip.cpp
+        case HopMode::Coast:
+        case HopMode::Glide:
+        case HopMode::Flip:
+        case HopMode::LandingBurn:
+            break;
     }
 }
 
@@ -934,23 +954,29 @@ void HopFlightComputer::fillCatchTelemetry(double t) {
     // Expected by the sequence (time since the arms-closing height), not measured: arm state is not
     // downlinked to the flight software.
     ArmsExpected arms = ArmsExpected::Open;
-    if (!catchAborted_ && armsTriggerTime_ >= 0.0 && mode_ >= HopMode::CatchApproach) {
+    if (!catchAborted_ && armsTriggerTime_ >= 0.0 && (mode_ == HopMode::CatchApproach || mode_ == HopMode::CatchHold ||
+                                              mode_ == HopMode::CatchFinal || mode_ == HopMode::Caught)) {
         arms = (t - armsTriggerTime_ < c.armsClosingTime) ? ArmsExpected::Closing : ArmsExpected::Closed;
     }
     out.armsExpected = static_cast<int>(arms);
 }
 
-double HopFlightComputer::massEstimate() const { return config_.dryMass + std::max(0.0, propellantEstimate_); }
+double HopFlightComputer::massEstimate() const {
+    if (ship_) {
+        return shipMass();
+    }
+    return config_.dryMass + std::max(0.0, propellantEstimate_);
+}
 
 double HopFlightComputer::throttleForThrust(double totalThrust) const {
     // Per engine: F = throttle * F_vac - p_amb * A_exit.
-    const double perEngine = totalThrust / kSeaLevelEngineCount;
+    const double perEngine = totalThrust / activeEngines_;
     const double throttle = (perEngine + config_.ambientPressure * config_.nozzleExitArea) / config_.vacuumThrust;
     return std::clamp(throttle, config_.minThrottle, 1.0);
 }
 
 double HopFlightComputer::minimumTotalThrust() const {
-    return kSeaLevelEngineCount *
+    return activeEngines_ *
            std::max(0.0, config_.minThrottle * config_.vacuumThrust - config_.ambientPressure * config_.nozzleExitArea);
 }
 
@@ -965,7 +991,7 @@ double HopFlightComputer::maxDescentBraking() const {
     // Net upward deceleration at full throttle, derated by the margin so the throttle
     // loop keeps authority.
     const double maxThrust =
-        kSeaLevelEngineCount * std::max(0.0, config_.vacuumThrust - config_.ambientPressure * config_.nozzleExitArea);
+        activeEngines_ * std::max(0.0, config_.vacuumThrust - config_.ambientPressure * config_.nozzleExitArea);
     const double net = maxThrust / massEstimate() - config_.gravity;
     return std::max(0.1, net) * config_.descentBrakingMargin;
 }

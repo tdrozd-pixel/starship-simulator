@@ -28,7 +28,12 @@ void ImuModel::initialize(Bus& bus) { out_ = &bus.channel<ImuMsg>(channels::kImu
 
 void ImuModel::update(const StepContext& ctx) {
     ImuMsg msg;
-    msg.specificForce = truth_.specificForceBody();
+    if (spec_.mounted) {
+        msg.specificForce = truth_.specificForceBodyAt(
+            Eigen::Vector3d(spec_.mountPosition[0], spec_.mountPosition[1], spec_.mountPosition[2]));
+    } else {
+        msg.specificForce = truth_.specificForceBody();
+    }
     msg.angularRate = truth_.state().angularRate;
 
     if (!spec_.ideal) {
@@ -232,6 +237,50 @@ void FlapFeedbackModel::update(const StepContext& ctx) {
         }
         now.valid[i] = spec_.ideal || !spec_.failed[i];
         now.angle[i] = now.valid[i] ? angle : 0.0;
+    }
+    if (spec_.ideal) {
+        out_->publish(now, ctx.t);
+        return;
+    }
+    // One sample of latency: publish what was measured on the previous update.
+    out_->publish(havePrevious_ ? previous_ : now, ctx.t);
+    previous_ = now;
+    havePrevious_ = true;
+}
+
+RcsFeedbackModel::RcsFeedbackModel(std::string name, double rateHz, const HopperDynamics& truth,
+                                   RcsFeedbackSpec spec, uint64_t seed)
+    : Model(std::move(name), rateHz), truth_(truth), spec_(spec), rng_(seed) {
+    if (!spec_.ideal) {
+        for (int j = 0; j < kRcsSupplyCount; ++j) {
+            pressureBias_[j] = rng_.normal(0.0, spec_.pressureBiasSigma);
+        }
+    }
+}
+
+void RcsFeedbackModel::initialize(Bus& bus) { out_ = &bus.channel<RcsFeedbackMsg>(channels::kRcsFeedback); }
+
+void RcsFeedbackModel::update(const StepContext& ctx) {
+    RcsFeedbackMsg now;
+    const RcsParams& rcs = truth_.params().rcs;
+    const int thrusters = rcs.enabled ? rcs.count : 0;  // without an RCS everything reads invalid
+    const RcsValveVector& valve = truth_.state().rcsValve;  // actual openings, never commands
+    for (int i = 0; i < thrusters; ++i) {
+        now.thrusterValid[i] = spec_.ideal || !spec_.switchFailed[i];
+        now.open[i] = now.thrusterValid[i] && valve[i] > spec_.switchThreshold;
+    }
+    // Transducer full scale: 4095 counts of the 12-bit quantum (estimate: saturates there).
+    const double fullScale = 4095.0 * spec_.pressureQuantum;  // [Pa]
+    for (int j = 0; j < kRcsSupplyCount; ++j) {
+        double pressure = truth_.rcsSupplyPressure(j);
+        if (!spec_.ideal) {
+            pressure = std::clamp(
+                quantize(pressure + pressureBias_[j] + rng_.normal(0.0, spec_.pressureNoiseSigma),
+                         spec_.pressureQuantum),
+                0.0, fullScale);
+        }
+        now.supplyValid[j] = rcs.enabled && (spec_.ideal || !spec_.transducerFailed[j]);
+        now.supplyPressure[j] = now.supplyValid[j] ? pressure : 0.0;
     }
     if (spec_.ideal) {
         out_->publish(now, ctx.t);

@@ -27,7 +27,7 @@ Use the built-in recorder instead of an OS screen recorder: pick a resolution (7
 - `js/towerView.js` (three) builds the catch tower mast and two arms once from `hello.tower` and rotates each arm every frame by its actual angle (protocol v3 `armAngle`); the arm math is the pure `js/towerGeometry.js` (hinge positions, arm direction angle, arm end point). The HUD shows a CAUGHT or CRASHED banner from the snapshot flags (text in `hudModel.js`, drawn by `hud.js` and `hudCanvas.js`).
 - `js/protocol.js`, `js/interpolator.js`, `js/frames.js`, `js/engineLayout.js`, `js/towerGeometry.js`: pure modules (no three, no DOM access), unit tested.
 - `js/truthClient.js`: WebSocket with reconnect and backoff.
-- `js/sceneBuilder.js`, `js/vehicleView.js`, `js/cameraRig.js`: the only modules importing three.
+- `js/world.js`, `js/sceneBuilder.js`, `js/environment.js`, `js/groundImagery.js`, `js/padSurface.js`, `js/materialPatches.js`, `js/vehicleView.js`, `js/towerView.js`, `js/cameraRig.js`: the 3D scene modules (`js/sceneMath.js` and `js/groundDetail.js` are pure).
 - `js/hudModel.js`: pure; the HUD's display strings, shared by the DOM HUD (`js/hud.js`) and the recorded frames (`js/hudCanvas.js`).
 - `js/recorder.js`: built-in recorder (pure helpers for format choice, file name and frame pacing, plus the MediaRecorder part).
 - `js/hud.js`, `js/main.js`, `css/hud.css`, `index.html`.
@@ -59,6 +59,12 @@ Planned regimes are greyed out in the regime menu and cannot be opened; they sho
 **Adding a screen or a regime is a data change in `js/gnc/regimes.js`.** A screen is a spec made of rows of widgets (`readouts`, `lamps`, `chart`, `table`, `map`, `gimbals`, `attitude`, `timeline`, `details`, `diagnostics`, `note`, `stack`; renderers in `js/gnc/widgets.js`). Widgets bind to telemetry by dictionary path (`navigation.altitude`, `guidance_control.engines[0].pitch`, `fsw_status.flags.enginesOn`, or `derived.tilt` for a quantity computed in `gncModel.js`); `js/gnc/paramFormat.js` resolves, converts (rad to deg, fraction to percent) and formats them, and a unit test checks that every parameter any live screen references exists in the generated dictionary tables and that chart parameters are stored columns. To add a regime, append an entry with its FSW modes (the mode to regime table is one place; it should later move into the dictionary mode enum) and its screens.
 
 Modules in `js/gnc/`: pure `ccsds.js`, `gncPackets.js`, `geodesy.js`, `telemetryStore.js`, `gncModel.js`, `regimes.js`, `paramFormat.js`, `chartDefs.js`, `decimate.js` (unit tested); DOM-bound `widgets.js`, `charts.js`, `gimbalView.js`, `attitudeView.js`, `mapView.js`, `timelineView.js`, `canvasUtil.js`, `perfMonitor.js`, `gncMain.js`. None imports three. `js/wsClient.js` is the generic reconnecting client that `js/truthClient.js` wraps. Test hooks: `window.__gncInject(arrayBuffer)` feeds a ground frame, `window.__gncState()` returns the model values (computed from the store, whatever screen is shown) and the current regime and screen, `window.__gncCharts` lists the charts on screen and how often each chart id was drawn, `window.__gncPerf()` returns the perf monitor snapshot when enabled. uPlot 1.6.31 is vendored unmodified in `vendor/uplot/`.
+
+## Camera viewer
+
+`/cameras/` is the master viewer for the simulated cameras. It connects only to `/ws/camera` (`docs/protocol/camera_stream.md`) and draws every camera in the browser on one canvas; plan, rules and known limits are in `docs/camera_monitoring_plan.md`. URL options: `?preset=flight|prop|gnc|struct`, `?camera=<id>`, `?embed=1` (compact, for a console panel), `?quality=540|360|270`, `?debug=1`.
+
+Modules: `js/camera/pose.js` (pure camera poses), `js/camera/cameraRenderer.js` with `js/world.js` (shared scene), `js/camera/effects/` (plumes, plume light, camera sensor look), `js/camera/feed/` (pure frame decoding, accept rules, statuses, layout) and `cameras/` (the page). `/camera-lab/` is a development page that feeds the renderer from the truth stream.
 
 ## Tests
 

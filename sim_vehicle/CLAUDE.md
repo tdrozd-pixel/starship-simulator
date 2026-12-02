@@ -13,6 +13,7 @@ Vehicle models, sensors and the flight software bridge. Namespace `sim::vehicle`
 - `Downlink`: `DownlinkQueue` (fixed ring the flight computer's packets go into via `SimHal::downlink`) and `DownlinkModel` (placeholder link: bit rate, latency, jitter, loss; FIFO) delivering to a `TelemetrySink` (`TelemetrySink.hpp`). Consoles only ever get data through this path.
 - `TelemetryLogger`: truth vs flight software beliefs to CSV at 100 Hz. Columns are append-only.
 - `TruthSnapshotPublisher`: 100 Hz snapshots into a `TruthSnapshotSink`. No networking here; `sim_server` provides the sink.
+- `CameraParams.hpp`, `VideoLink`: camera catalog and video link specs (all estimates) and `VideoLinkModel` (100 Hz model, 25 Hz capture, own RNG stream per link, only reads truth). World camera mounts must stay clear of the flown trajectory (a test checks the Ship hull and tower mast).
 - `HopScenario`: wires the hop and hands the flight software its vehicle knowledge (mass properties, engine model, antenna and IMU positions) and the target coordinates. Model order: sensors, gimbal, engine and flap feedback, flight software, downlink, loggers.
 
 Rules that bite here: publish actual actuator positions (from the actuator state), never commanded ones; no allocation in `update()`/`derivatives()`; repeated parts (engines, tiles) as structure of arrays.

@@ -1153,8 +1153,9 @@ void sectionPlan10k(const Context& ctx) {
         int each[6] = {};
         int middle = 0, wide = 0;
         for (std::size_t k = 0; k < ctx.draws.size(); ++k) {
-            sim::Rng rng(sim::deriveSeed(static_cast<uint64_t>(k + 1), "aero_base_first"));
-            const double scale = 1.5 * rng.uniform();
+            // As a drop test of master seed k + 1 draws it.
+            const double scale =
+                aero::drawBaseFirstDispersion(sim::deriveSeed(static_cast<uint64_t>(k + 1), "aero_base_first"));
             bool ok[6];
             for (int a = 0; a < 6; ++a) {
                 ok[a] = pitchWindow(ctx.draws[k], scale, cg, alphas[a] * kDeg, lo, hi).trims();

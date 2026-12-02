@@ -61,24 +61,19 @@ Inertia inertiaOf(const MassCase& c);
 // radius, columnLength long) at their combined CG. For comparison only.
 Inertia singleColumnInertia(const MassCase& c);
 
-// ComponentAero plus an optional sensitivity term that the model leaves out (plan section 3.1):
-// the base-first potential force of Jorgensen, NASA TR R-474, eq. 2.12 and 2.14, reconstructed as
-// one lumped force at V_body / A_base below the nose apex, with the form docs/flight10k_plan.md
-// proposes (faded in over the model's noseGate). It is NOT part of the sim model.
+// ComponentAero with the base-first potential term (Jorgensen, NASA TR R-474) switched by a scale.
+// The sim model leaves it off by default. The one implementation is in ComponentAero.
 class Aero {
 public:
-    // baseFirstScale 0 is the sim model, 1 adds the whole term.
+    // baseFirstScale 0 is the default sim model, 1 adds the whole term.
     explicit Aero(const aero::AeroDispersions& dispersions = {}, double baseFirstScale = 0.0,
                   const aero::AeroParams& params = {});
-    void evaluate(const aero::AeroInput& in, aero::AeroOutput& out) const;
-    double baseFirstHeight() const { return baseFirstHeight_; }  // [m] above base
+    void evaluate(const aero::AeroInput& in, aero::AeroOutput& out) const { model_.evaluate(in, out); }
+    double baseFirstHeight() const { return model_.baseFirstHeight(); }  // [m] above base
     const aero::AeroDispersions& dispersions() const { return model_.dispersions(); }
 
 private:
     aero::ComponentAero model_;
-    double baseFirstScale_;
-    double baseArea_ = 0.0;         // [m^2]
-    double baseFirstHeight_ = 0.0;  // [m]
 };
 
 // Input for a steady flow: speed V at angle of attack alpha and aero roll, optional body rates.

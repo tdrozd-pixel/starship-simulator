@@ -30,6 +30,7 @@ public:
     fsw::GimbalFeedbackSample readGimbalFeedback() override;
     fsw::EngineFeedbackSample readEngineFeedback() override;
     fsw::FlapFeedbackSample readFlapFeedback() override;
+    fsw::RcsFeedbackSample readRcsFeedback() override;
     void publishTelemetry(const fsw::Telemetry& telemetry) override;
     void downlink(const uint8_t* packet, std::size_t length) override;
 
@@ -41,6 +42,7 @@ private:
     const Channel<GimbalFeedbackMsg>* gimbalFeedback_ = nullptr;
     const Channel<EngineFeedbackMsg>* engineFeedback_ = nullptr;
     const Channel<FlapFeedbackMsg>* flapFeedback_ = nullptr;
+    const Channel<RcsFeedbackMsg>* rcsFeedback_ = nullptr;
     DownlinkQueue* downlinkQueue_ = nullptr;
     Channel<ActuatorCommandMsg>* commands_ = nullptr;
     Channel<FswTelemetryMsg>* telemetry_ = nullptr;

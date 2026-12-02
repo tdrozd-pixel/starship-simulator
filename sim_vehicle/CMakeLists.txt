@@ -1,5 +1,7 @@
 add_library(sim_vehicle STATIC
     src/HopperDynamics.cpp
+    src/MassModel.cpp
+    src/Rcs.cpp
     src/aero/ComponentAero.cpp
     src/Sensors.cpp
     src/Downlink.cpp

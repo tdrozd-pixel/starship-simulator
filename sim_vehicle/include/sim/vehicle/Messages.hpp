@@ -11,6 +11,7 @@ namespace sim::vehicle {
 static_assert(kEngineCount == fsw::kEngineCount && kSeaLevelEngineCount == fsw::kSeaLevelEngineCount,
               "flight software and vehicle disagree on engine count");
 static_assert(aero::kFlapCount == fsw::kFlapCount, "flight software and vehicle disagree on flap count");
+static_assert(fsw::kRcsThrusterCount <= kRcsThrusterCapacity, "RCS layout exceeds the capacity");
 
 struct ImuMsg {
     Eigen::Vector3d specificForce = Eigen::Vector3d::Zero();  // body [m/s^2]
@@ -48,6 +49,15 @@ struct FlapFeedbackMsg {
     double angle[aero::kFlapCount] = {};  // measured [rad], 0 fully extended
 };
 
+// Measured RCS state: valve position switches and supply pressure transducers
+// (RcsFeedbackModel). Published only when the vehicle has an RCS.
+struct RcsFeedbackMsg {
+    bool thrusterValid[kRcsThrusterCapacity] = {};
+    bool open[kRcsThrusterCapacity] = {};  // measured valve position switch, never the command
+    bool supplyValid[kRcsSupplyCount] = {};
+    double supplyPressure[kRcsSupplyCount] = {};  // measured, absolute [Pa]
+};
+
 // Measured engine throttle and controller state, all six engines.
 struct EngineFeedbackMsg {
     bool valid[kEngineCount] = {};
@@ -74,6 +84,10 @@ struct ActuatorCommandMsg {
     // Commanded fold angle [rad], 0 fully extended. Order: fwd L, fwd R, aft L, aft R
     // (aero::kFlapFwdL ... aero::kFlapAftR).
     double flapAngle[aero::kFlapCount] = {};
+    // While false every RCS valve is commanded closed and rcsOpen is ignored. Index order as in
+    // fsw/Hal.hpp.
+    bool rcsCommanded = false;
+    bool rcsOpen[kRcsThrusterCapacity] = {};
 };
 
 using FswTelemetryMsg = fsw::Telemetry;
@@ -85,6 +99,7 @@ inline constexpr const char* kGnss = "sensors/gnss";
 inline constexpr const char* kGimbalFeedback = "sensors/gimbal_feedback";
 inline constexpr const char* kEngineFeedback = "sensors/engine_feedback";
 inline constexpr const char* kFlapFeedback = "sensors/flap_feedback";
+inline constexpr const char* kRcsFeedback = "sensors/rcs_feedback";
 inline constexpr const char* kActuatorCmd = "fsw/actuator_cmd";
 inline constexpr const char* kFswTelemetry = "fsw/telemetry";
 }  // namespace channels

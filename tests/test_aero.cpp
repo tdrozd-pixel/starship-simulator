@@ -802,3 +802,114 @@ TEST_CASE(aero_rejects_bad_geometry) {
     bulge.stripDiameter[10] = 9.5;
     CHECK_THROWS(ComponentAero(bulge));
 }
+
+// Base-first potential force, NASA TR R-474 (eq. 2.12 and 2.14). Off by default.
+namespace {
+
+AeroParams withBaseFirst(AeroParams p = {}, double scale = 1.0) {
+    p.baseFirstPotentialScale = scale;
+    return p;
+}
+
+// The term alone: the model with it minus the model without it.
+AeroOutput baseFirstTerm(const AeroInput& in, const AeroParams& params = {}, const AeroDispersions& d = {},
+                         double scale = 1.0) {
+    AeroOutput with = run(ComponentAero(withBaseFirst(params, scale), d), in);
+    const AeroOutput without = run(ComponentAero(params, d), in);
+    with.force -= without.force;
+    with.moment -= without.moment;
+    return with;
+}
+
+}  // namespace
+
+TEST_CASE(aero_base_first_total_and_application_point) {
+    // C_N = sin(2 a') cos(a'/2) on the base area, a' = 180 deg - alpha, applied V_body / A_base
+    // below the nose apex. The force points downstream, along minus the lateral velocity.
+    const AeroParams p;
+    double volume = 0.0;  // [m^3]
+    for (int k = 0; k < p.stripCount; ++k) {
+        volume += 0.25 * kPi * p.stripDiameter[k] * p.stripDiameter[k] * p.stripLength;
+    }
+    const double height = p.stripCount * p.stripLength - volume / kBaseArea;  // [m] above base
+    CHECK_NEAR(height, 5.1, 0.1);
+    CHECK_NEAR(ComponentAero().baseFirstHeight(), height, 1e-9);
+
+    const double cg = 23.0;
+    const double speed = 80.0;
+    for (const double alpha : {110.0 * kDeg, 135.0 * kDeg, 165.0 * kDeg}) {
+        for (const double phi : {0.0, 2.0}) {
+            const AeroOutput term = baseFirstTerm(makeInput(flow(speed, alpha, phi), Vector3d::Zero(), cg));
+            const double mirrored = kPi - alpha;
+            const double normal = 0.5 * kRho * speed * speed * kBaseArea * std::sin(2.0 * mirrored) *
+                                  std::cos(0.5 * mirrored);  // [N], above the fade-in
+            const Vector3d expected = -normal * Vector3d(std::cos(phi), std::sin(phi), 0.0);
+            CHECK_NEAR((term.force - expected).norm(), 0.0, 1e-6);
+            CHECK_NEAR((term.moment - Vector3d(0.0, 0.0, height - cg).cross(expected)).norm(), 0.0, 1e-5);
+        }
+    }
+
+    // A plain cylinder: V / A is its length, so the force acts on the flat base.
+    const AeroParams cylinder = cylinderCrossflowParams();
+    CHECK_NEAR(ComponentAero(cylinder).baseFirstHeight(), 0.0, 1e-9);
+}
+
+TEST_CASE(aero_base_first_only_acts_base_first_and_fades_in) {
+    for (const double alpha : {0.0, 40.0 * kDeg, 89.0 * kDeg, 90.0 * kDeg}) {
+        CHECK_NEAR(baseFirstTerm(makeInput(flow(80.0, alpha))).force.norm(), 0.0, 0.0);
+    }
+    CHECK_NEAR(baseFirstTerm(makeInput(flow(80.0, kPi))).force.norm(), 0.0, 1e-6);  // no lateral flow
+    // Continuous with zero slope at 90 deg (the fade-in over noseGate).
+    const double near = baseFirstTerm(makeInput(flow(80.0, 90.1 * kDeg))).force.norm();
+    const double further = baseFirstTerm(makeInput(flow(80.0, 110.0 * kDeg))).force.norm();
+    CHECK(near > 0.0);
+    CHECK(near < 1e-3 * further);
+}
+
+TEST_CASE(aero_base_first_scale_and_dispersion_multiply_the_term) {
+    const AeroInput in = makeInput(flow(80.0, 130.0 * kDeg, 0.4), Vector3d(0.05, -0.1, 0.2));
+    const Vector3d nominal = baseFirstTerm(in).force;
+    CHECK(nominal.norm() > 1e4);
+    AeroDispersions d;
+    d.baseFirstPotential = 1.4;
+    CHECK_NEAR((baseFirstTerm(in, {}, d, 0.5).force - 0.7 * nominal).norm(), 0.0, 1e-6);
+    // A zero scale ignores the multiplier: bit for bit the model without the term.
+    const AeroOutput off = run(ComponentAero({}, d), in);
+    const AeroOutput plain = run(ComponentAero(), in);
+    CHECK(off.force == plain.force);
+    CHECK(off.moment == plain.moment);
+    CHECK_THROWS(ComponentAero(withBaseFirst({}, -0.1)));
+    d.baseFirstPotential = -1.0;
+    CHECK_THROWS(ComponentAero(AeroParams{}, d));
+}
+
+// Any added force must only remove energy: F . v over the whole motion is never positive.
+TEST_CASE(aero_base_first_is_dissipative) {
+    sim::Rng rng(77);
+    const auto uniform = [&rng](double low, double high) { return low + (high - low) * rng.uniform(); };
+    double worst = -1e300;
+    for (int k = 0; k < 4000; ++k) {
+        const Vector3d u(uniform(-120.0, 120.0), uniform(-120.0, 120.0), uniform(-120.0, 120.0));
+        const Vector3d w(uniform(-1.0, 1.0), uniform(-1.0, 1.0), uniform(-1.0, 1.0));
+        AeroDispersions d = drawDispersions(static_cast<uint64_t>(k));
+        d.baseFirstPotential = uniform(0.0, 1.5);
+        const AeroOutput term = baseFirstTerm(makeInput(u, w, uniform(15.0, 30.0)), {}, d);
+        // Power on the rigid body: force times CG velocity plus moment times rate.
+        worst = std::max(worst, term.force.dot(u) + term.moment.dot(w));
+    }
+    CHECK(worst <= 1e-6);
+}
+
+TEST_CASE(aero_base_first_draw_has_its_own_range_and_stream) {
+    double lowest = 10.0;
+    double highest = -10.0;
+    for (uint64_t seed = 0; seed < 2000; ++seed) {
+        const double value = drawBaseFirstDispersion(seed);
+        lowest = std::min(lowest, value);
+        highest = std::max(highest, value);
+        CHECK(value == drawBaseFirstDispersion(seed));
+    }
+    CHECK(lowest >= 0.0 && lowest < 0.03);
+    CHECK(highest <= 1.5 && highest > 1.47);
+    CHECK(drawDispersions(4).baseFirstPotential == 1.0);  // drawDispersions() leaves it alone
+}

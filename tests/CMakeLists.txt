@@ -7,10 +7,18 @@ add_executable(sim_tests
     test_core.cpp
     test_environment.cpp
     test_flap_feedback.cpp
+    test_flight10k.cpp
+    test_flight_pins.cpp
     test_flight_software.cpp
     test_hop_scenario.cpp
     test_navigation.cpp
     test_propulsion.cpp
+    test_rcs.cpp
+    test_mass_model.cpp
+    test_ship_contracts.cpp
+    test_ship_nav.cpp
+    test_ship_control.cpp
+    test_ship_guidance.cpp
     test_telemetry.cpp
     test_tower.cpp
     test_truth_snapshot.cpp

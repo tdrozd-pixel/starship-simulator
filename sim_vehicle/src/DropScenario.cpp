@@ -39,10 +39,22 @@ DropMassCase hopDropMassCase() {
             hop.dryCgHeight,
             hop.initialPropellant,
             hop.propellantCgHeight,
-            hop.propellantColumnLength};
+            hop.propellantColumnLength,
+            MassModelType::FixedColumn,
+            TwoTankParams{}};
+}
+
+DropMassCase glideDropMassCase() {
+    DropMassCase c;
+    c.name = "glide";
+    c.massModel = MassModelType::TwoTank;
+    c.propellant = c.twoTank.landingLoad;
+    return c;
 }
 
 void applyDropMassCase(const DropMassCase& massCase, HopperParams& params) {
+    params.massModel = massCase.massModel;
+    params.twoTank = massCase.twoTank;
     params.dryMass = massCase.dryMass;
     params.dryCgHeight = massCase.dryCgHeight;
     params.initialPropellant = massCase.propellant;
@@ -51,8 +63,14 @@ void applyDropMassCase(const DropMassCase& massCase, HopperParams& params) {
 }
 
 FlapScriptModel::FlapScriptModel(std::string name, double rateHz, const FlapCommand& initial,
-                                 std::vector<FlapCommandPoint> script)
-    : Model(std::move(name), rateHz), script_(std::move(script)) {
+                                 std::vector<FlapCommandPoint> script, std::vector<RcsPulse> rcsPulses)
+    : Model(std::move(name), rateHz), rcsPulses_(std::move(rcsPulses)), script_(std::move(script)) {
+    for (const RcsPulse& pulse : rcsPulses_) {
+        // Written so that NaN is rejected too.
+        if (!(pulse.start >= 0.0 && pulse.end > pulse.start)) {
+            throw std::invalid_argument("RCS pulses need 0 <= start < end");
+        }
+    }
     double previous = 0.0;
     for (const FlapCommandPoint& point : script_) {
         if (!(point.time > previous)) {
@@ -68,6 +86,7 @@ FlapScriptModel::FlapScriptModel(std::string name, double rateHz, const FlapComm
 
 void FlapScriptModel::initialize(Bus& bus) {
     commands_ = &bus.channel<ActuatorCommandMsg>(channels::kActuatorCmd);
+    commandRcs(0.0, 0.0005);
     commands_->publish(command_, 0.0);
 }
 
@@ -79,7 +98,25 @@ void FlapScriptModel::update(const StepContext& ctx) {
         }
         ++next_;
     }
+    commandRcs(ctx.t, 0.5 * ctx.dt);
     commands_->publish(command_, ctx.t);
+}
+
+void FlapScriptModel::commandRcs(double t, double slack) {
+    if (rcsPulses_.empty()) {
+        return;
+    }
+    command_.rcsCommanded = true;
+    for (int i = 0; i < kRcsThrusterCapacity; ++i) {
+        command_.rcsOpen[i] = false;
+    }
+    for (const RcsPulse& pulse : rcsPulses_) {
+        if (t + slack >= pulse.start && t + slack < pulse.end) {
+            for (int i = 0; i < kRcsThrusterCapacity; ++i) {
+                command_.rcsOpen[i] = command_.rcsOpen[i] || pulse.open[static_cast<std::size_t>(i)];
+            }
+        }
+    }
 }
 
 DropScenarioOptions::DropScenarioOptions() {
@@ -101,6 +138,11 @@ HopperState dropInitialState(const DropScenarioOptions& options, const HopperPar
     s.velocity = Eigen::Vector3d(0.0, 0.0, -options.descentSpeed);
     s.angularRate = options.angularRate;
     s.propellantMass = params.initialPropellant;
+    if (params.rcs.enabled) {
+        for (int j = 0; j < kRcsSupplyCount; ++j) {
+            s.rcsGas[j] = params.rcs.initialGasMass[static_cast<std::size_t>(j)];
+        }
+    }
     for (int i = 0; i < aero::kFlapCount; ++i) {
         s.flapAngle[i] = options.flapAngle[i];
     }
@@ -121,8 +163,13 @@ DropScenario buildDropScenario(const DropScenarioOptions& options) {
     for (const FlapCommandPoint& point : options.flapScript) {
         checkFlapCommand(point.angle, params);
     }
+    if (!options.rcsPulses.empty() && !params.rcs.enabled) {
+        throw std::invalid_argument("drop scenario: RCS pulses need vehicle.rcs.enabled");
+    }
     if (options.disperseAero) {
         params.aeroDispersions = aero::drawDispersions(deriveSeed(options.seed, "aero"));
+        params.aeroDispersions.baseFirstPotential =
+            aero::drawBaseFirstDispersion(deriveSeed(options.seed, "aero_base_first"));
     }
 
     DropScenario scenario;
@@ -134,7 +181,7 @@ DropScenario buildDropScenario(const DropScenarioOptions& options) {
 
     scenario.weather = &sim.scheduler().emplace<env::WeatherModel>("weather", options.seed, options.weather);
     sim.scheduler().emplace<FlapScriptModel>("flap_script", options.flapCommandRateHz, options.flapAngle,
-                                             options.flapScript);
+                                             options.flapScript, options.rcsPulses);
     if (!options.logPath.empty()) {
         sim.scheduler().emplace<TelemetryLogger>("telemetry_logger", options.logRateHz, vehicle, options.logPath);
     }

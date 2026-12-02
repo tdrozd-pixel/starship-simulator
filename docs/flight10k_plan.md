@@ -2,7 +2,7 @@
 
 Status: plan, not started. Builds on [aero_component_model_plan.md](aero_component_model_plan.md), whose slices B, C and D must land first. All vehicle numbers are estimates from rough 1D and planar calculations and probes of `ComponentAero`. SpaceX vehicle data is not public.
 
-**Owner decision (2026-11-30):** the first version flies the **285 t case with a two-engine landing** (section 2). The 135 t of landing propellant is a labeled surrogate. The H20A10 alternative and an RCS model are not pursued. The other defaults in section 9 stand until changed.
+**Owner decision (2026-11-30):** the first version flies the **285 t case with a two-engine landing** (section 2). The 135 t of landing propellant is a labeled surrogate. The H20A10 alternative is not pursued. The other defaults in section 9 stand until changed. **Later owner request: the RCS is now in scope**, with the owner's thruster locations ([rcs_design.md](rcs_design.md), section 10 here). It replaces the earlier "no RCS" default.
 
 ## 1. Findings that shape the design
 
@@ -52,7 +52,7 @@ The 135 t of landing propellant is far more than a real header tank holds. Label
 
 - **Ascent:** 3 engines, thrust to weight 2.0, climb capped at 100 m/s, 3 to 2 engines near 4 to 5 km (floor), MECO near t = 111 s at 9.5 km and 98 m/s, about 134 t used, Mach 0.33.
 - **Engines {1, 2}** are used late in ascent and for landing (about 2.1 deg common pitch trim, differential y gimbal gives roll).
-- **Pitch authority:** about 0.33 rad/s^2 on 2 engines, 0.5 on 3 (13 deg gimbal, 20 m lever).
+- **Pitch authority:** about 0.33 rad/s^2 on 2 engines, 0.5 on 3 (13 deg gimbal, 20 m lever, full throttle; about 0.12 on 2 at the throttle floor).
 - **Flip:** all three relight (1 s delay), drop engine 0 once upright. Start failures, ullage and slosh are not modeled, so results are optimistic. Ignition near 1500 m, upright about 5 s later, 300 to 400 m of eastward travel. Leaning back past vertical is essential: the mast face is 12 m east of the seat.
 - **Catch leg:** seat base altitude 36.65 m, about 18 s from 300 m. Hover throttle about 0.455 on 2 engines leaves only about 1.3 m/s^2 of downward authority. This is the main tuning risk.
 
@@ -66,8 +66,8 @@ New modes (existing values unchanged, and numbers are **not** ordered by phase):
 |---|---|
 | Prelaunch | 20 s gyro bias calibration, RTK required |
 | Ascent | Climb `min(100, sqrt(1.6 g (10000 - h)), ramp)`, steer to the MECO point, tilt 8 deg or less, 3 to 2 engines after 0.5 s at the floor, never relight |
-| AscentPitchover | Pitch toward nose east at 0.05 to 0.1 rad/s on gimbals, MECO near 45 deg with residual rate (no torque afterwards; sweep this) |
-| Coast | Flaps at trim plus rate damping with a floor on dynamic pressure, until q > 2 kPa and attitude error < 20 deg |
+| AscentPitchover | Pitch toward nose east at 0.05 to 0.1 rad/s on gimbals, MECO near 45 deg. A residual rate is no longer critical: the RCS can remove 0.1 rad/s in about 7 s |
+| Coast | Capture the belly attitude: flaps (about trim, with a floor on dynamic pressure for the gains) cancel most of the aero moment and the RCS makes the rest ([rcs_design.md](rcs_design.md), section 4.1: at MECO the air exceeds RCS authority with the flaps at trim), until q > 2 kPa and attitude error < 20 deg |
 | Glide | Predict the flip point with forecast wind; command heading (+/-35 deg) and theta, inside the alpha limit below (no fixed theta range); never turn around; settle both before the trigger |
 | Flip trigger | `h_ign = sink * 1.5 s + dh_flip + (v_after^2 - vGate^2) / (2 aPlan) + hGate`. Go/no-go first (RTK, propellant, position box, 3 engines). No-go goes to the pad abort |
 | Flip | Rate and acceleration limited profile (35 deg/s or less), quaternion PD plus feedforward on gimbals, flaps fwd 25 / aft 80 then 58, exit at tilt < 20 deg and rate < 10 deg/s |
@@ -113,7 +113,7 @@ One owner per shared file. W1 to W5 run in parallel after W0.
 | WP | Content |
 |---|---|
 | W0 | Interfaces and stubs in `fsw/ship`, test stubs, CMake; new `catch_mode_flight_unchanged` pins recorded **before** any dynamics or FSW edit |
-| W1 | Plant: `MassModel` (two tanks, two-lump inertia), live CG in `HopperDynamics`, mounted IMU, hull impact, base-first term, glide mass case |
+| W1 | Plant: `MassModel` (two tanks, two-lump inertia), live CG in `HopperDynamics`, mounted IMU, hull impact, base-first term, glide mass case, RCS physics, gas supply, sensor and scenario wiring |
 | W2 | Navigation: `MassEstimate`, `VerticalNavFilter`, `AttitudeAiding` |
 | W3 | `FlapAllocator`, `BellyAttitudeController`, `GlideGuidance` with the alpha limit |
 | W4 | `MaskedEngineAllocator`, ascent, flip and landing burn guidance |
@@ -163,20 +163,35 @@ No tower strikes in T0 to T2, under 1% overall; contact mass 231 t or more in 99
 
 ## 8. Risks
 
-Heading authority may be a model artifact. The trim window rests on an estimated dry CG. There is almost no torque at apogee (fallback: an idealized RCS, item 15). The flip is optimistic without slosh, plume effects, unsteady aero, flap torque limits or start failures. The catch needs retuning for the new mass, lever arm and engine count. Exact-value pins may differ on MSVC.
+Heading authority may be a model artifact. The trim window rests on an estimated dry CG. At apogee only the RCS makes torque: its estimated authority and gas supply are untested in simulation, and the capture window (about 20 s) fits about 45 deg, not 90. The flip is optimistic without slosh, plume effects, unsteady aero, flap torque limits or start failures. The catch needs retuning for the new mass, lever arm and engine count. Exact-value pins may differ on MSVC.
 
 ## 9. Owner decisions (defaults let work proceed)
 
 | Decision | Default |
 |---|---|
 | Old hop | Keep as `--flight hop`; apps switch to the new flight at M8 |
-| Landing propellant | 135 t surrogate, two-engine landing. Alternative: one engine plus an RCS model |
+| Landing propellant | 135 t surrogate, two-engine landing. Alternative: one engine with the RCS for roll (not pursued) |
 | Item 8 scope | Two-tank split with moving CG only |
 | Mach above 0.5 | Accept, flag and report; keep 10 km |
 | Base-first term | On at 1.0, dispersed 0 to 1.5 |
-| RCS | Not now |
+| RCS | In scope with the owner's thruster locations plus an estimated aft quad (section 10) |
 | Heading sensor | Pad gyro calibration only |
 | Wind | No gust; default profile as truth and forecast |
 | Abort | Placeholder pad abort 42 m west of the seat (the Ship has no legs) |
 | Apogee | About 1.1 km west of the seat, nose east throughout |
 | Success targets | Section 7 |
+
+## 10. RCS (added after the owner's request)
+
+Design, thruster table, effectiveness and sizing: [rcs_design.md](rcs_design.md). Everything except the owner's thruster locations is an estimate. Where this section and the text above differ, this section and the design win.
+
+- **Layout:** four tangential thrusters below the payload bay (25 kN), two header nose vents (10 kN, heading only), two on the LOX tank (10 kN) and an aft quad (25 kN; the count is an estimate). Pure couples of both signs on all three axes with any one thruster failed (net force free). Without the aft quad there is no pure nose-down couple.
+- **Authority at 285 t:** about 1.17 MN m pitch (0.86 deg/s^2), 1.31 heading, 0.45 roll, falling with supply pressure. No axial thrust.
+- **Apogee:** captures about 45 deg in the roughly 20 s coast (about 16 s, 1.4 t of gas). At MECO (about 2 kPa, leeward side into the flow) the aero pitch moment with trim flaps is about +2.8 MN m, so Coast must coordinate flaps and RCS.
+- **Glide:** heading assist about 0.8 times the flap heading budget at terminal q, more at lower q, and roll damping. It cannot hold a pitch trim shortfall (about 0.4 m of CG at most, and about 40 s of gas), so the M1 alpha range problem stands.
+- **Flip:** negligible (about 4 to 17% of flap or gimbal authority). The flip must work without it.
+- **Abort:** no translation or braking abort; the pad abort is unchanged.
+- **Gas:** estimated use 3.3 to 5.0 t of 6.0 t usable in the main supply. M2, M3, M6 and M7 should report gas used and supply pressure, and T2 and T3 batches should include a stuck-off thruster.
+- **Mass:** the initial gas is counted inside the dry and propellant figures; vented gas lowers the mass (watch the 231 t contact floor). CG effect neglected.
+- **Arbitration:** unpowered, `BellyAttitudeController` (flaps first, RCS the rest); powered, `PoweredAttitudeController` (gimbals first, RCS the rest). One `RcsAllocator`.
+- **Interfaces:** the W0 headers are in `flight_sw/include/fsw/ship/` and `sim_vehicle/include/sim/vehicle/{RcsParams,Rcs,MassModel}.hpp`. This plan never listed the flight software interfaces; the headers are now their definition.

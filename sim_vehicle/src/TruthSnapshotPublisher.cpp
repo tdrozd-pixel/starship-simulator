@@ -47,6 +47,9 @@ void TruthSnapshotPublisher::fill(TruthSnapshot& s, uint64_t step, double simTim
             s.flags |= kSnapCrashed;
         }
     }
+    if (truth_.hullImpact().occurred) {
+        s.flags |= kSnapCrashed;  // hull contact (10 km flight); the catch tower never sees it
+    }
     // The truth stream's reference point is the vehicle base, not the CG.
     const Eigen::Vector3d base = truth_.basePosition();
     const Eigen::Vector3d baseVelocity = truth_.pointVelocityWorld(Eigen::Vector3d::Zero());

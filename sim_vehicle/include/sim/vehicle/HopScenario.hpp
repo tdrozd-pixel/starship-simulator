@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "fsw/HopFlightComputer.hpp"
 #include "sim/core/Simulation.hpp"
@@ -23,6 +25,11 @@
 
 namespace sim::vehicle {
 
+// Where the 10 km flight starts. Everything but Pad is a labeled TEST HOOK: the vehicle truth is set to a
+// nominal state of the flight and the flight computer is loaded with a consistent aligned attitude as
+// mission data (it still builds position and velocity from its sensors; it never reads truth).
+enum class Flight10kStart { Pad, Apogee, Glide, PreFlip, PostFlip };
+
 struct HopScenarioOptions {
     HopScenarioOptions() {
         weather.gusts.push_back({Eigen::Vector3d(100.0, 0.0, 0.0), 8.0, 1.0});
@@ -37,6 +44,7 @@ struct HopScenarioOptions {
     double gimbalFeedbackRateHz = 100.0;
     double engineFeedbackRateHz = 100.0;
     double flapFeedbackRateHz = 100.0;
+    double rcsFeedbackRateHz = 100.0;
     double downlinkRateHz = 100.0;
     double gnssModelRateHz = 100.0;  // times the GNSS latency; solutions come at gnss.outputRateHz
     HopperParams vehicle;
@@ -44,6 +52,11 @@ struct HopScenarioOptions {
     TowerParams tower;          // catch tower (exists in Pad mode too, where it is never reached)
     fsw::LandingMode landing = fsw::LandingMode::Catch;  // overrides hop.landingMode
     fsw::HopConfig hop;         // vehicle-knowledge fields are filled from `vehicle`
+    // Hop (default, what the tests and the apps fly) or the 10 km flight. Use flight10kOptions().
+    fsw::FlightProfile flight = fsw::FlightProfile::Hop;
+    Flight10kStart start = Flight10kStart::Pad;  // Flight10k only
+    // Tuning hook (sim_cli --tune): see fsw::ShipTuneEntry.
+    std::vector<std::pair<std::string, double>> shipTune;
     TruthSnapshotSink* snapshotSink = nullptr;  // non-owning; null: no publisher
     double snapshotRateHz = 100.0;
     ImuSpec imu;
@@ -52,6 +65,7 @@ struct HopScenarioOptions {
     GimbalFeedbackSpec gimbalFeedback;
     EngineFeedbackSpec engineFeedback;
     FlapFeedbackSpec flapFeedback;
+    RcsFeedbackSpec rcsFeedback;  // used only when vehicle.rcs.enabled
     TelemetrySink* telemetrySink = nullptr;  // non-owning; null: no downlink
     DownlinkSpec downlink;
     // Camera video links (docs/protocol/camera_stream.md). They run whether or not anyone consumes the
@@ -76,6 +90,12 @@ struct HopScenario {
     TruthSnapshotPublisher* snapshotPublisher = nullptr;  // null when no sink was given
     std::array<VideoLinkModel*, kVideoLinkCount> videoLinks{};  // by link id; null when videoLink is false
 };
+
+// Options of the 10 km flight (docs/flight10k_plan.md): component aerodynamics with the base-first term,
+// two-tank mass model with 270 t of propellant at liftoff, flaps and RCS, hull contact, a mounted IMU,
+// the default wind profile without gust (as truth and as forecast), 60 s pad gyro calibration, catch
+// landing. Everything else is the default; the hop defaults of HopScenarioOptions are unchanged.
+HopScenarioOptions flight10kOptions(Flight10kStart start = Flight10kStart::Pad);
 
 // Builds and initializes the hop: vehicle on the ground at the liftoff point, IMU,
 // radar altimeter, GNSS, flight software, optional logger. The sim ENU origin is

@@ -70,7 +70,9 @@ Flight controllers at consoles watch live telemetry and make real-time decisions
 - **Visual clients are only stream consumers.** Any number of 3D views (outside view, and camera views inside each console) can run at once, and the rendering library can change without touching the sim.
 - **Documented protocols.** The snapshot format and the session/role API are versioned and documented, like the telemetry dictionary (`telemetry/dictionary.json`), so clients can be written in any language.
 
-## Rendering plan (not started)
+## Rendering plan
+
+Built for the simulated cameras (`docs/camera_monitoring_plan.md`): a shared three.js scene used by the outside view and the master camera viewer, fed for cameras by `/ws/camera` (`docs/protocol/camera_stream.md`). The rest of this section is still planned.
 
 All rendering is in the browser (WebGL, WebGPU later if useful), in `web/`. No native renderer. One shared rendering module draws the vehicle and scene; it is used in two ways:
 

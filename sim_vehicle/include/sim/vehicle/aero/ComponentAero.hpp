@@ -40,18 +40,24 @@ public:
 
 class ComponentAero final : public AeroModel {
 public:
-    // Throws std::invalid_argument for a bad strip count or a diameter that increases toward the nose.
+    // Throws std::invalid_argument for a bad strip count, a diameter that increases toward the nose,
+    // or a negative base-first scale or multiplier (the term would add energy).
     explicit ComponentAero(const AeroParams& params = {}, const AeroDispersions& dispersions = {});
     void evaluate(const AeroInput& in, AeroOutput& out) const noexcept override;
 
     const AeroParams& params() const { return params_; }
     const AeroDispersions& dispersions() const { return dispersions_; }
+    // Height above the base of the lumped base-first force: body length minus V_body / A_base [m]
+    // (that is V_body / A_base below the nose apex), before the load height shift.
+    double baseFirstHeight() const { return baseFirstHeight_; }
 
 private:
     AeroParams params_;
     AeroDispersions dispersions_;
     std::array<double, kMaxStrips> stripHeight_ = {};      // center z from the base [m]
     std::array<double, kMaxStrips> stripAreaChange_ = {};  // S(lower edge) - S(upper edge) [m^2]
+    double baseArea_ = 0.0;         // [m^2]
+    double baseFirstHeight_ = 0.0;  // [m]
 };
 
 }  // namespace sim::vehicle::aero

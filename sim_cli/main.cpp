@@ -10,6 +10,15 @@
 //   sim_cli --wind-speed 12 --wind-from 0   steady wind, 12 m/s at the ground (1.6x at 1 km) from the north; default: no mean wind
 //   sim_cli --seed 42 --log hop.csv
 //
+// 10 km flight (launch, belly-flop glide, flip, landing burn, catch; docs/flight10k_plan.md):
+//   sim_cli --flight tenk --fast --seed 3 --log tenk.csv --summary-json run.json
+//   --flight tenk|hop                       default hop
+//   --start pad|apogee|glide|preflip|postflip   labeled test hooks: the truth is set to a nominal state and the
+//                                           flight computer is loaded with a consistent aligned attitude
+//   --summary-json FILE                     one flat JSON object per run (outcome, apogee, contact figures ...)
+//   --max-time S                            default 200 s for the hop and 400 s for the 10 km flight
+//   --landing catch                         the 10 km flight lands on the tower only (pad landing is the abort path)
+//
 // Drop test (component aerodynamics, engines off, no flight software, open-loop flaps, still air unless
 // --wind-speed is given). Flap angles are fold angles [deg], 0 fully extended; a flap list is A (all),
 // FWD,AFT or FWD_L,FWD_R,AFT_L,AFT_R:
@@ -19,10 +28,17 @@
 //   --alpha DEG, --aero-roll DEG            initial angle of attack (90: belly flop) and aerodynamic roll
 //   --speed M_PER_S                         initial descent speed
 //   --rate P,Q,R                            initial body rates [deg/s]
-//   --mass-case header|landing|hop          then optionally --dry-mass KG, --dry-cg M, --propellant KG,
-//                                           --propellant-cg M
+//   --mass-case header|landing|hop|glide    then optionally --dry-mass KG, --dry-cg M, --propellant KG,
+//                                           --propellant-cg M (not for glide: two tanks, live CG)
 //   --flaps LIST, --flap-at T:LIST          command from the start, and from time T [s] (repeatable, ascending)
 //   --aero-dispersions                      draw aerodynamic dispersions from the seed (default: nominal)
+//   --base-first SCALE                      base-first potential term, 0 off (default); with dispersions it is
+//                                           multiplied by a seeded draw from 0 to 1.5
+//   --rcs                                   fit the RCS (docs/rcs_design.md); open loop only
+//   --rcs-pulse T0:T1:IDS                   command thrusters open from T0 to T1 [s] (repeatable). IDS is a
+//                                           comma list of F1..F4, N1, N2, L1, L2, A1..A4
+//   --rcs-fault ID:off|on                   stuck-off or stuck-on valve (repeatable)
+//   --hull-contact                          the hull (not only the base) can hit the ground: a crash
 
 #include <algorithm>
 #include <array>
@@ -34,6 +50,9 @@
 #include <vector>
 #include <numbers>
 
+#include <chrono>
+
+#include "FlightProbe.hpp"
 #include "fsw/HopFlightComputer.hpp"
 #include "sim/core/Pacer.hpp"
 #include "sim/vehicle/DropScenario.hpp"
@@ -45,12 +64,15 @@ void printUsage() {
     std::puts(
         "usage: sim_cli [--fast] [--time-scale X] [--max-time S] [--seed N]\n"
         "               [--ideal-sensors] [--landing pad|catch] [--no-gust]\n"
-        "               [--wind-speed M_PER_S] [--wind-from DEG] [--log FILE.csv]\n"
+        "               [--wind-speed M_PER_S] [--wind-from DEG] [--hull-contact] [--log FILE.csv]\n"
+        "               [--tune NAME=VALUE,...] [--no-turbulence] [--flight tenk|hop] [--start pad|apogee|glide|preflip|postflip] [--summary-json FILE]\n"
         "       sim_cli --scenario drop [--fast] [--time-scale X] [--max-time S] [--seed N]\n"
         "               [--altitude M] [--end-altitude M] [--alpha DEG] [--aero-roll DEG] [--speed M_PER_S]\n"
-        "               [--rate P,Q,R] [--mass-case header|landing|hop] [--dry-mass KG] [--dry-cg M]\n"
+        "               [--rate P,Q,R] [--mass-case header|landing|hop|glide] [--dry-mass KG] [--dry-cg M]\n"
         "               [--propellant KG] [--propellant-cg M] [--flaps LIST] [--flap-at T:LIST]...\n"
-        "               [--aero-dispersions] [--wind-speed M_PER_S] [--wind-from DEG] [--log FILE.csv]\n"
+        "               [--aero-dispersions] [--base-first SCALE] [--rcs] [--rcs-pulse T0:T1:IDS]...\n"
+        "               [--rcs-fault ID:off|on]... [--hull-contact] [--wind-speed M_PER_S] [--wind-from DEG]\n"
+        "               [--log FILE.csv]\n"
         "       flap LIST (fold angles, deg): A | FWD,AFT | FWD_L,FWD_R,AFT_L,AFT_R");
 }
 
@@ -93,6 +115,40 @@ sim::vehicle::FlapCommand parseFlaps(const std::string& text) {
     throw std::invalid_argument("a flap list has 1, 2 or 4 angles: " + text);
 }
 
+// Thruster names in the index order of fsw/Hal.hpp.
+constexpr std::array<const char*, fsw::kRcsThrusterCount> kThrusterNames = {"F1", "F2", "F3", "F4", "N1", "N2",
+                                                                            "L1", "L2", "A1", "A2", "A3", "A4"};
+
+std::size_t parseThruster(const std::string& name) {
+    for (std::size_t i = 0; i < kThrusterNames.size(); ++i) {
+        if (name == kThrusterNames[i]) {
+            return i;
+        }
+    }
+    throw std::invalid_argument("unknown thruster " + name);
+}
+
+// T0:T1:ID,ID,...
+sim::vehicle::RcsPulse parsePulse(const std::string& text) {
+    const std::size_t first = text.find(':');
+    const std::size_t second = first == std::string::npos ? first : text.find(':', first + 1);
+    if (second == std::string::npos) {
+        throw std::invalid_argument("--rcs-pulse takes T0:T1:IDS");
+    }
+    sim::vehicle::RcsPulse pulse;
+    pulse.start = parseNumber(text.substr(0, first));
+    pulse.end = parseNumber(text.substr(first + 1, second - first - 1));
+    std::size_t start = second + 1;
+    while (true) {
+        const std::size_t comma = text.find(',', start);
+        pulse.open[parseThruster(text.substr(start, comma == std::string::npos ? comma : comma - start))] = true;
+        if (comma == std::string::npos) {
+            return pulse;
+        }
+        start = comma + 1;
+    }
+}
+
 // Steady wind profile: windSpeed at the ground, 1.6x at 1 km, 3x at 10 km, blowing from windFrom [deg].
 sim::env::WindProfile steadyWind(double windSpeed, double windFrom) {
     const double pi = std::numbers::pi;
@@ -110,8 +166,17 @@ void runDrop(const sim::vehicle::DropScenarioOptions& options, const sim::PacerO
     std::printf("%s\n", params.name);
     std::printf("Drop test: seed %llu, mass case %s, mass %.1f t, CG %.2f m above base, %s aerodynamics, %s\n",
                 static_cast<unsigned long long>(options.seed), options.massCase.name.c_str(), vehicle.mass() / 1000.0,
-                vehicle.massProperties().cgHeight, options.disperseAero ? "dispersed" : "nominal",
+                vehicle.cgHeight(), options.disperseAero ? "dispersed" : "nominal",
                 pacer.realtime ? "real-time pacing" : "unpaced");
+    if (params.aero.baseFirstPotentialScale != 0.0) {
+        std::printf("Base-first term     : scale %.2f times dispersion %.3f\n", params.aero.baseFirstPotentialScale,
+                    vehicle.params().aeroDispersions.baseFirstPotential);
+    }
+    if (params.massModel == sim::vehicle::MassModelType::TwoTank) {
+        const sim::vehicle::MassState m = vehicle.massState();
+        std::printf("Two-tank mass       : header %.1f t, main %.1f t, I transverse %.4g, I axial %.4g kg m^2\n",
+                    m.headerPropellant / 1000.0, m.mainPropellant / 1000.0, m.transverseInertia, m.axialInertia);
+    }
 
     double minAlpha = 1e9;
     double maxAlpha = -1e9;
@@ -121,12 +186,19 @@ void runDrop(const sim::vehicle::DropScenarioOptions& options, const sim::PacerO
     double maxMach = 0.0;
     bool outsideValidity = false;
     std::array<double, sim::vehicle::aero::kFlapCount> maxHinge = {};
+    Eigen::Vector3d maxRcsTorque = Eigen::Vector3d::Zero();  // largest magnitude per axis, signed [N m]
     // Samples the loads of the latest prepare(); skipped before the first step.
     auto sample = [&]() {
         if (scenario.sim->stepCount() == 0) {
             return;
         }
         const auto& loads = vehicle.aeroOutput();
+        const Eigen::Vector3d rcsTorque = vehicle.rcsTorqueBody();
+        for (int axis = 0; axis < 3; ++axis) {
+            if (std::abs(rcsTorque[axis]) > std::abs(maxRcsTorque[axis])) {
+                maxRcsTorque[axis] = rcsTorque[axis];
+            }
+        }
         const double speed = vehicle.state().velocity.norm();
         maxAirspeed = std::max(maxAirspeed, speed);
         maxMach = std::max(maxMach, loads.mach);
@@ -169,6 +241,19 @@ void runDrop(const sim::vehicle::DropScenarioOptions& options, const sim::PacerO
                 outsideValidity ? " (outside the model's validity)" : "");
     std::printf("Peak hinge moments  : fwd L %+.1f, fwd R %+.1f, aft L %+.1f, aft R %+.1f kN m (+ toward folding)\n",
                 maxHinge[0] / 1e3, maxHinge[1] / 1e3, maxHinge[2] / 1e3, maxHinge[3] / 1e3);
+    if (params.rcs.enabled) {
+        std::printf("RCS peak torque     : x %+.1f, y %+.1f, z %+.1f kN m (largest per axis, any time)\n",
+                    maxRcsTorque.x() / 1e3, maxRcsTorque.y() / 1e3, maxRcsTorque.z() / 1e3);
+        std::printf("RCS gas             : vented %.1f kg, header %.1f kg at %.2f bar, main %.1f kg at %.2f bar\n",
+                    vehicle.rcsGasVented(), s.rcsGas[0], vehicle.rcsSupplyPressure(0) / 1e5, s.rcsGas[1],
+                    vehicle.rcsSupplyPressure(1) / 1e5);
+        std::printf("Final mass, CG      : %.1f kg, %.3f m\n", vehicle.mass(), vehicle.cgHeight());
+    }
+    if (vehicle.hullImpact().occurred) {
+        const auto& hit = vehicle.hullImpact();
+        std::printf("Hull impact         : t=%.2f s, %.1f m above the base, %.2f m/s\n", hit.time, hit.heightOnHull,
+                    hit.speed);
+    }
     std::printf("Sim time / wall time: %.2f s / %.3f s (%.1fx real time)\n", stats.simTime, stats.wallTime,
                 stats.speedFactor());
     if (!options.logPath.empty()) {
@@ -189,8 +274,13 @@ struct TimingProbe {
     double caughtTime = -1.0;                        // [s]
 
     void sample(const sim::vehicle::HopScenario& sc) {
-        const int mode = static_cast<int>(sc.fsw->computer().mode());
-        if (mode < static_cast<int>(fsw::HopMode::Descent)) {
+        // Mode numbers are not ordered by phase: list the landing modes.
+        const fsw::HopMode mode = sc.fsw->computer().mode();
+        const bool landing = mode == fsw::HopMode::Descent || mode == fsw::HopMode::FinalDescent ||
+                             mode == fsw::HopMode::Landed || mode == fsw::HopMode::CatchApproach ||
+                             mode == fsw::HopMode::CatchHold || mode == fsw::HopMode::CatchFinal ||
+                             mode == fsw::HopMode::Caught;
+        if (!landing) {
             return;
         }
         const double t = sc.sim->time();
@@ -212,6 +302,14 @@ struct TimingProbe {
 int main(int argc, char** argv) {
     sim::vehicle::HopScenarioOptions options;
     sim::PacerOptions pacer;
+    bool maxTimeGiven = false;
+    std::string flightName = "hop";
+    std::string startName = "pad";
+    std::string summaryPath;
+    bool landingGiven = false;
+    bool noGustGiven = false;
+    std::vector<std::pair<std::string, double>> tune;
+    bool noTurbulence = false;
     pacer.maxSimTime = 200.0;
     double windSpeed = -1.0;  // [m/s] ground wind speed, negative: the default profile
     double windFrom = 270.0;  // [deg] meteorological direction the wind comes from (0 north, 90 east)
@@ -224,6 +322,7 @@ int main(int argc, char** argv) {
     double dryCg = -1.0;
     double propellant = -1.0;
     double propellantCg = -1.0;
+    bool hullContact = false;
 
     try {
         for (int i = 1; i < argc; ++i) {
@@ -270,8 +369,10 @@ int main(int argc, char** argv) {
                     drop.massCase = sim::vehicle::landingDropMassCase();
                 } else if (name == "hop") {
                     drop.massCase = sim::vehicle::hopDropMassCase();
+                } else if (name == "glide") {
+                    drop.massCase = sim::vehicle::glideDropMassCase();
                 } else {
-                    throw std::invalid_argument("--mass-case must be header, landing or hop");
+                    throw std::invalid_argument("--mass-case must be header, landing, hop or glide");
                 }
             } else if (arg == "--dry-mass") {
                 dryMass = parseNumber(dropOnly());
@@ -294,17 +395,60 @@ int main(int argc, char** argv) {
             } else if (arg == "--aero-dispersions") {
                 dropOnlyArgument = arg;
                 drop.disperseAero = true;
+            } else if (arg == "--base-first") {
+                drop.vehicle.aero.baseFirstPotentialScale = parseNumber(dropOnly());
+            } else if (arg == "--rcs") {
+                dropOnlyArgument = arg;
+                drop.vehicle.rcs.enabled = true;
+            } else if (arg == "--rcs-pulse") {
+                drop.rcsPulses.push_back(parsePulse(dropOnly()));
+            } else if (arg == "--rcs-fault") {
+                const std::string fault = dropOnly();
+                const std::size_t colon = fault.find(':');
+                const std::string kind = colon == std::string::npos ? "" : fault.substr(colon + 1);
+                if (kind != "off" && kind != "on") {
+                    throw std::invalid_argument("--rcs-fault takes ID:off or ID:on");
+                }
+                drop.vehicle.rcs.fault[parseThruster(fault.substr(0, colon))] =
+                    kind == "off" ? sim::vehicle::RcsFault::StuckOff : sim::vehicle::RcsFault::StuckOn;
+            } else if (arg == "--hull-contact") {
+                hullContact = true;
             } else if (arg == "--fast") {
                 pacer.realtime = false;
             } else if (arg == "--time-scale") {
                 pacer.timeScale = std::stod(next());
             } else if (arg == "--max-time") {
                 pacer.maxSimTime = std::stod(next());
+                maxTimeGiven = true;
+            } else if (arg == "--flight") {
+                flightName = next();
+                if (flightName != "tenk" && flightName != "hop") {
+                    throw std::invalid_argument("--flight must be tenk or hop");
+                }
+            } else if (arg == "--tune") {
+                // name=value,name=value : tuning hook of the 10 km flight (src/ship/ShipModules.hpp)
+                const std::string text = next();
+                std::size_t at = 0;
+                while (at < text.size()) {
+                    const std::size_t comma = text.find(',', at);
+                    const std::string item = text.substr(at, comma == std::string::npos ? comma : comma - at);
+                    const std::size_t eq = item.find('=');
+                    if (eq == std::string::npos) {
+                        throw std::invalid_argument("--tune takes name=value,...");
+                    }
+                    tune.emplace_back(item.substr(0, eq), parseNumber(item.substr(eq + 1)));
+                    at = comma == std::string::npos ? text.size() : comma + 1;
+                }
+            } else if (arg == "--start") {
+                startName = next();
+            } else if (arg == "--summary-json") {
+                summaryPath = next();
             } else if (arg == "--seed") {
                 options.seed = std::stoull(next());
             } else if (arg == "--ideal-sensors") {
                 options.idealSensors = true;
             } else if (arg == "--landing") {
+                landingGiven = true;
                 const std::string mode = next();
                 if (mode == "pad") {
                     options.landing = fsw::LandingMode::Pad;
@@ -314,7 +458,11 @@ int main(int argc, char** argv) {
                     throw std::invalid_argument("--landing must be pad or catch");
                 }
             } else if (arg == "--no-gust") {
+                noGustGiven = true;
                 options.weather.gusts.clear();
+            } else if (arg == "--no-turbulence") {
+                noTurbulence = true;
+                options.weather.turbulence.sigma.setZero();
             } else if (arg == "--wind-speed") {
                 windSpeed = std::stod(next());
             } else if (arg == "--wind-from") {
@@ -335,6 +483,17 @@ int main(int argc, char** argv) {
             }
             drop.seed = options.seed;
             drop.logPath = options.logPath;
+            drop.vehicle.hullContact = hullContact;
+            if (!drop.vehicle.rcs.enabled) {
+                for (const sim::vehicle::RcsFault fault : drop.vehicle.rcs.fault) {
+                    if (fault != sim::vehicle::RcsFault::None) {
+                        throw std::invalid_argument("--rcs-fault needs --rcs");
+                    }
+                }
+            }
+            if (propellantCg >= 0.0 && drop.massCase.massModel == sim::vehicle::MassModelType::TwoTank) {
+                throw std::invalid_argument("--propellant-cg does not apply to the two-tank glide case");
+            }
             if (windSpeed >= 0.0) {
                 drop.weather.profile = steadyWind(windSpeed, windFrom);
             }
@@ -359,9 +518,50 @@ int main(int argc, char** argv) {
         if (!dropOnlyArgument.empty()) {
             throw std::invalid_argument(dropOnlyArgument + " needs --scenario drop");
         }
-        if (windSpeed >= 0.0) {
+        const bool tenk = flightName == "tenk";
+        if (!tenk && startName != "pad") {
+            throw std::invalid_argument("--start needs --flight tenk");
+        }
+        if (tenk) {
+            using sim::vehicle::Flight10kStart;
+            Flight10kStart start = Flight10kStart::Pad;
+            if (startName == "apogee") {
+                start = Flight10kStart::Apogee;
+            } else if (startName == "glide") {
+                start = Flight10kStart::Glide;
+            } else if (startName == "preflip") {
+                start = Flight10kStart::PreFlip;
+            } else if (startName == "postflip") {
+                start = Flight10kStart::PostFlip;
+            } else if (startName != "pad") {
+                throw std::invalid_argument("--start must be pad, apogee, glide, preflip or postflip");
+            }
+            if (landingGiven && options.landing != fsw::LandingMode::Catch) {
+                throw std::invalid_argument("the 10 km flight lands on the tower only (--landing catch)");
+            }
+            // Keep what the command line set, replace the vehicle and flight defaults with the 10 km flight.
+            sim::vehicle::HopScenarioOptions ten = sim::vehicle::flight10kOptions(start);
+            ten.seed = options.seed;
+            ten.idealSensors = options.idealSensors;
+            ten.logPath = options.logPath;
+            if (windSpeed >= 0.0) {
+                ten.weather.profile = steadyWind(windSpeed, windFrom);
+            }
+            if (noGustGiven) {
+                ten.weather.gusts.clear();
+            }
+            if (noTurbulence) {
+                ten.weather.turbulence.sigma.setZero();
+            }
+            ten.shipTune = tune;
+            options = ten;
+            if (!maxTimeGiven) {
+                pacer.maxSimTime = 400.0;
+            }
+        } else if (windSpeed >= 0.0) {
             options.weather.profile = steadyWind(windSpeed, windFrom);
         }
+        options.vehicle.hullContact = options.vehicle.hullContact || hullContact;
         auto scenario = sim::vehicle::buildHopScenario(options);
         std::printf("%s, target %s\n", options.vehicle.name, options.site.name);
         std::printf("Hop scenario: seed %llu, %s sensors, %s\n", static_cast<unsigned long long>(options.seed),
@@ -372,8 +572,28 @@ int main(int argc, char** argv) {
 
         TimingProbe timing;
         timing.seatBaseAltitude = scenario.tower->seat().baseAltitude;
+        simcli::FlightProbe probe;
+        probe.tenk = tenk;
+        probe.seatEast = scenario.tower->seat().east;
+        probe.seatNorth = scenario.tower->seat().north;
+        probe.seatBase = scenario.tower->seat().baseAltitude;
+        probe.mastFaceEast = options.tower.position[0] - options.tower.mastHalfWidth;
+        probe.mastHeight = options.tower.mastHeight;
+        probe.imuHeight = options.imu.mountPosition[2];
+        probe.vehicleLength = options.vehicle.length;
+        probe.hullRadius = options.vehicle.radius;
+        double endTime = -1.0;  // [s] first terminal event of the 10 km flight
         auto observe = [&]() {
             timing.sample(scenario);
+            probe.sample(scenario);
+            if (tenk) {
+                const bool terminal = scenario.tower->result() != sim::vehicle::CatchResult::None ||
+                                      scenario.vehicle->hullImpact().occurred || scenario.vehicle->touchdown().occurred;
+                if (terminal && endTime < 0.0) {
+                    endTime = scenario.sim->time();
+                }
+                return endTime >= 0.0 && scenario.sim->time() > endTime + 3.0;
+            }
             return false;
         };
         const sim::PacerStats stats = sim::runPaced(*scenario.sim, pacer, observe);
@@ -384,6 +604,11 @@ int main(int argc, char** argv) {
 
         std::printf("\nFinal FSW mode      : %s\n", fsw::toString(scenario.fsw->computer().mode()));
         std::printf("Max altitude        : %.2f m\n", vehicle.maxAltitude());
+        if (vehicle.hullImpact().occurred) {
+            const auto& hit = vehicle.hullImpact();
+            std::printf("Hull impact         : t=%.2f s, %.1f m above the base, %.2f m/s\n", hit.time,
+                        hit.heightOnHull, hit.speed);
+        }
         if (td.occurred) {
             std::printf("Touchdown           : t=%.2f s, %.3f m/s vertical, %.3f m/s horizontal\n", td.time,
                         td.verticalSpeed, td.horizontalSpeed);
@@ -411,6 +636,18 @@ int main(int argc, char** argv) {
             }
         }
         std::printf("Propellant used     : %.1f kg\n", propUsed);
+        if (tenk) {
+            std::printf("Outcome             : %s (final mode %s)\n", probe.outcome(scenario),
+                        fsw::toString(scenario.fsw->computer().mode()));
+            std::printf("Apogee / MECO point : %.0f m, east %+.0f north %+.0f m\n", probe.apogee, probe.mecoEast,
+                        probe.mecoNorth);
+            std::printf("Flip                : trigger %.0f m, duration %.1f s; gate sink %.1f hspeed %.1f err %.1f tilt %.1f\n",
+                        probe.flipTriggerAlt, probe.flipDuration, probe.gateSink, probe.gateHSpeed, probe.gateError,
+                        probe.gateTilt);
+        }
+        if (!summaryPath.empty()) {
+            probe.writeJson(summaryPath, scenario, static_cast<unsigned long long>(options.seed), stats.wallTime);
+        }
         std::printf("Sim time / wall time: %.2f s / %.3f s (%.1fx real time)\n", stats.simTime, stats.wallTime,
                     stats.speedFactor());
         if (pacer.realtime) {

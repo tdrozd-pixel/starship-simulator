@@ -11,6 +11,7 @@ void SimHal::bind(Bus& bus) {
     gimbalFeedback_ = &bus.channel<GimbalFeedbackMsg>(channels::kGimbalFeedback);
     engineFeedback_ = &bus.channel<EngineFeedbackMsg>(channels::kEngineFeedback);
     flapFeedback_ = &bus.channel<FlapFeedbackMsg>(channels::kFlapFeedback);
+    rcsFeedback_ = &bus.channel<RcsFeedbackMsg>(channels::kRcsFeedback);
     commands_ = &bus.channel<ActuatorCommandMsg>(channels::kActuatorCmd);
     telemetry_ = &bus.channel<FswTelemetryMsg>(channels::kFswTelemetry);
 }
@@ -91,6 +92,21 @@ fsw::FlapFeedbackSample SimHal::readFlapFeedback() {
     return sample;
 }
 
+fsw::RcsFeedbackSample SimHal::readRcsFeedback() {
+    fsw::RcsFeedbackSample sample;
+    const auto& msg = rcsFeedback_->latest();
+    sample.stamp = msg.stamp;
+    for (int i = 0; i < fsw::kRcsThrusterCapacity; ++i) {
+        sample.thrusterValid[i] = msg.valid() && msg.data.thrusterValid[i];
+        sample.open[i] = msg.data.open[i];
+    }
+    for (int i = 0; i < fsw::kRcsSupplyCount; ++i) {
+        sample.supplyValid[i] = msg.valid() && msg.data.supplyValid[i];
+        sample.supplyPressure[i] = msg.data.supplyPressure[i];
+    }
+    return sample;
+}
+
 void SimHal::commandActuators(const fsw::ActuatorCommand& command) {
     ActuatorCommandMsg msg;
     for (int i = 0; i < kEngineCount; ++i) {
@@ -103,6 +119,10 @@ void SimHal::commandActuators(const fsw::ActuatorCommand& command) {
     msg.flapsCommanded = command.flapsCommanded;
     for (int i = 0; i < fsw::kFlapCount; ++i) {
         msg.flapAngle[i] = command.flapAngle[i];
+    }
+    msg.rcsCommanded = command.rcsCommanded;
+    for (int i = 0; i < fsw::kRcsThrusterCapacity; ++i) {
+        msg.rcsOpen[i] = command.rcsOpen[i];
     }
     commands_->publish(msg, time_);
 }

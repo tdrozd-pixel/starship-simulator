@@ -1,9 +1,11 @@
 #include "sim/vehicle/HopperDynamics.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <stdexcept>
 
 #include "sim/core/Integrator.hpp"
 #include "sim/core/Profiling.hpp"
@@ -20,6 +22,8 @@ HopperDeriv operator+(const HopperDeriv& a, const HopperDeriv& b) {
     r.throttleDot = a.throttleDot + b.throttleDot;
     r.gimbalDot = a.gimbalDot + b.gimbalDot;
     r.flapDot = a.flapDot + b.flapDot;
+    r.rcsValveDot = a.rcsValveDot + b.rcsValveDot;
+    r.rcsGasDot = a.rcsGasDot + b.rcsGasDot;
     return r;
 }
 
@@ -33,6 +37,8 @@ HopperDeriv operator*(double s, const HopperDeriv& d) {
     r.throttleDot = s * d.throttleDot;
     r.gimbalDot = s * d.gimbalDot;
     r.flapDot = s * d.flapDot;
+    r.rcsValveDot = s * d.rcsValveDot;
+    r.rcsGasDot = s * d.rcsGasDot;
     return r;
 }
 
@@ -47,6 +53,8 @@ HopperState addScaled(const HopperState& x, const HopperDeriv& dx, double h) {
     r.throttle = x.throttle + h * dx.throttleDot;
     r.gimbal = x.gimbal + h * dx.gimbalDot;
     r.flapAngle = x.flapAngle + h * dx.flapDot;
+    r.rcsValve = x.rcsValve + h * dx.rcsValveDot;
+    r.rcsGas = x.rcsGas + h * dx.rcsGasDot;
     return r;
 }
 
@@ -75,6 +83,17 @@ void flightCondition(const Eigen::Vector3d& airVelocityBody, const env::Atmosphe
 
 HopperMassProperties hopperMassProperties(const HopperParams& p) {
     HopperMassProperties m;
+    if (p.massModel == MassModelType::TwoTank) {
+        const TwoTankMassModel tanks(p.twoTank, p.dryMass, p.dryCgHeight, p.radius, p.length);
+        const MassState loaded = tanks.evaluate(p.initialPropellant, 0.0);
+        const MassState empty = tanks.evaluate(0.0, 0.0);
+        m.cgHeight = loaded.cgHeight;
+        m.transverseInertiaDry = empty.transverseInertia;
+        m.axialInertiaDry = empty.axialInertia;
+        m.transverseInertiaPropellant = loaded.transverseInertia - empty.transverseInertia;
+        m.axialInertiaPropellant = loaded.axialInertia - empty.axialInertia;
+        return m;
+    }
     m.cgHeight = p.cgHeight();
     const double r2 = p.radius * p.radius;
 
@@ -98,13 +117,62 @@ HopperState HopperDynamics::stateOnPad(const HopperParams& params, const Eigen::
     HopperState s;
     s.attitude = attitude;
     s.propellantMass = params.initialPropellant;
-    s.position = baseEnu + attitude * Eigen::Vector3d(0.0, 0.0, params.cgHeight());
+    const double cg = params.massModel == MassModelType::TwoTank ? hopperMassProperties(params).cgHeight
+                                                                 : params.cgHeight();
+    s.position = baseEnu + attitude * Eigen::Vector3d(0.0, 0.0, cg);
     s.flapAngle.setConstant(params.flapDefaultAngle);
+    if (params.rcs.enabled) {
+        for (int j = 0; j < kRcsSupplyCount; ++j) {
+            s.rcsGas[j] = params.rcs.initialGasMass[static_cast<std::size_t>(j)];
+        }
+    }
     return s;
 }
 
 HopperDynamics::HopperDynamics(const HopperParams& params, const HopperState& initial)
     : params_(params), massProperties_(hopperMassProperties(params)), x_(initial) {
+    if (params_.massModel == MassModelType::TwoTank) {
+        twoTank_.emplace(params_.twoTank, params_.dryMass, params_.dryCgHeight, params_.radius, params_.length);
+    }
+    cgHeight_ = cgHeightOf(x_);
+    if (params_.rcs.enabled) {
+        const RcsParams& r = params_.rcs;
+        // Written so that NaN is rejected too.
+        bool valid = r.count >= 0 && r.count <= kRcsThrusterCapacity && r.valveTimeConstant > 0.0 &&
+                     r.valveOpenDelay >= 0.0 && r.valveCloseDelay >= 0.0 && r.minOnTime >= 0.0 && r.isp > 0.0;
+        for (std::size_t j = 0; j < static_cast<std::size_t>(kRcsSupplyCount); ++j) {
+            valid = valid && r.referencePressure[j] > 0.0 && r.gasMassAtReference[j] > 0.0 &&
+                    r.cutoffPressure[j] >= 0.0 && r.initialGasMass[j] >= 0.0 && r.repressRate[j] >= 0.0;
+        }
+        for (int i = 0; valid && i < r.count; ++i) {
+            const int supply = static_cast<int>(r.supply[static_cast<std::size_t>(i)]);
+            valid = supply >= 0 && supply < kRcsSupplyCount;
+        }
+        if (!valid) {
+            throw std::invalid_argument("HopperDynamics: bad RCS parameters");
+        }
+        for (int i = 0; i < r.count; ++i) {
+            const Eigen::Vector3d position = rcsThrusterPosition(r, i);
+            const Eigen::Vector3d force = rcsThrusterForce(r, i);
+            for (int axis = 0; axis < 3; ++axis) {
+                rcsPosition_[axis][i] = position[axis];
+                rcsRatedForce_[axis][i] = force[axis];
+            }
+        }
+    }
+    if (params_.hullContact) {
+        const aero::AeroParams& hull = params_.aero;
+        if (hull.stripCount < 1 || hull.stripCount > aero::kMaxStrips) {
+            throw std::invalid_argument("HopperDynamics: hull contact needs a valid strip count");
+        }
+        for (int k = 0; k < hull.stripCount; ++k) {
+            hullHeight_[k] = k * hull.stripLength;
+            hullRadius_[k] = 0.5 * hull.stripDiameter[static_cast<std::size_t>(k)];
+        }
+        hullHeight_[hull.stripCount] = hull.stripCount * hull.stripLength;  // tip
+        hullRadius_[hull.stripCount] = 0.0;
+        hullRingCount_ = hull.stripCount + 1;
+    }
     // The RVacs are fixed; their thrust acts in the same plane as the gimbal points (estimate).
     const double gimbalZ = params_.gimbalHeight - massProperties_.cgHeight;
     for (int i = 0; i < kEngineCount; ++i) {
@@ -155,21 +223,68 @@ EngineState HopperDynamics::engineState(int i) const {
     return engineInhibited_[i] ? EngineState::Inhibited : EngineState::Off;
 }
 
+double HopperDynamics::rcsGasVentedOf(const HopperState& x) const {
+    if (!params_.rcs.enabled) {
+        return 0.0;
+    }
+    double vented = 0.0;
+    for (int j = 0; j < kRcsSupplyCount; ++j) {
+        vented += params_.rcs.initialGasMass[static_cast<std::size_t>(j)] - x.rcsGas[j];
+    }
+    return vented;
+}
+
+HopperDynamics::RcsLoad HopperDynamics::rcsLoad(const HopperState& x, double cg) const {
+    RcsLoad load;
+    const RcsParams& r = params_.rcs;
+    double scale[kRcsSupplyCount];
+    for (int j = 0; j < kRcsSupplyCount; ++j) {
+        scale[j] = rcsThrustScale(r, j, x.rcsGas[j]);
+    }
+    for (int i = 0; i < r.count; ++i) {
+        const int supply = static_cast<int>(r.supply[static_cast<std::size_t>(i)]);
+        const double effective = scale[supply] * std::clamp(x.rcsValve[i], 0.0, 1.0);  // of rated thrust
+        if (effective <= 0.0) {
+            continue;
+        }
+        const Eigen::Vector3d force =
+            effective * Eigen::Vector3d(rcsRatedForce_[0][i], rcsRatedForce_[1][i], rcsRatedForce_[2][i]);
+        const Eigen::Vector3d arm(rcsPosition_[0][i], rcsPosition_[1][i], rcsPosition_[2][i] - cg);
+        load.force += force;
+        load.torque += arm.cross(force);
+        load.flow[supply] +=
+            effective * r.ratedThrust[static_cast<std::size_t>(i)] / (r.isp * env::kStandardGravity);
+    }
+    return load;
+}
+
+double HopperDynamics::cgHeightOf(const HopperState& x) const {
+    if (!twoTank_) {
+        return massProperties_.cgHeight;
+    }
+    // Vented RCS gas does not move the CG (docs/rcs_design.md, section 5).
+    return twoTank_->evaluate(x.propellantMass, 0.0).cgHeight;
+}
+
 double HopperDynamics::baseHeightOf(const HopperState& x) const {
-    return (x.position + x.attitude * Eigen::Vector3d(0.0, 0.0, -massProperties_.cgHeight)).z();
+    return (x.position + x.attitude * Eigen::Vector3d(0.0, 0.0, -cgHeightOf(x))).z();
 }
 
 Eigen::Vector3d HopperDynamics::pointWorld(const Eigen::Vector3d& bodyFromBase) const {
-    const Eigen::Vector3d fromCg = bodyFromBase - Eigen::Vector3d(0.0, 0.0, massProperties_.cgHeight);
+    const Eigen::Vector3d fromCg = bodyFromBase - Eigen::Vector3d(0.0, 0.0, cgHeight_);
     return x_.position + x_.attitude * fromCg;
 }
 
 Eigen::Vector3d HopperDynamics::pointVelocityWorld(const Eigen::Vector3d& bodyFromBase) const {
-    const Eigen::Vector3d fromCg = bodyFromBase - Eigen::Vector3d(0.0, 0.0, massProperties_.cgHeight);
+    const Eigen::Vector3d fromCg = bodyFromBase - Eigen::Vector3d(0.0, 0.0, cgHeight_);
     return x_.velocity + x_.attitude * x_.angularRate.cross(fromCg);
 }
 
 Eigen::Matrix3d HopperDynamics::inertia(double propellantMass) const {
+    if (twoTank_) {
+        const MassState state = twoTank_->evaluate(propellantMass, 0.0);
+        return Eigen::Vector3d(state.transverseInertia, state.transverseInertia, state.axialInertia).asDiagonal();
+    }
     const double fraction =
         params_.initialPropellant > 0.0 ? std::max(0.0, propellantMass) / params_.initialPropellant : 0.0;
     const double transverse =
@@ -181,7 +296,11 @@ Eigen::Matrix3d HopperDynamics::inertia(double propellantMass) const {
 HopperDeriv HopperDynamics::derivatives(const HopperState& x, const ActuatorCommandMsg& u,
                                         aero::AeroOutput* aeroOut) const {
     HopperDeriv d;
-    const double mass = params_.dryMass + std::max(0.0, x.propellantMass);
+    double mass = params_.dryMass + std::max(0.0, x.propellantMass);
+    if (params_.rcs.enabled) {
+        mass -= rcsGasVentedOf(x);
+    }
+    const double cg = cgHeightOf(x);  // [m] above base
     const Eigen::Matrix3d R = x.attitude.toRotationMatrix();
     const env::AtmosphereSample air = atmosphere_.at(std::max(0.0, baseHeightOf(x)));
 
@@ -204,8 +323,37 @@ HopperDeriv HopperDynamics::derivatives(const HopperState& x, const ActuatorComm
         }
         const Eigen::Vector3d f = thrust * dir;
         forceBody += f;
-        torqueBody += enginePositions_.col(i).cross(f);
+        if (twoTank_) {
+            const Eigen::Vector3d arm(enginePositions_(0, i), enginePositions_(1, i), params_.gimbalHeight - cg);
+            torqueBody += arm.cross(f);
+        } else {
+            torqueBody += enginePositions_.col(i).cross(f);
+        }
         massFlow += throttle * ratedVacuumThrust_[i] / (vacuumIsp_[i] * env::kStandardGravity);
+    }
+
+    // Reaction control: thrust from the ACTUAL valve openings and supply pressures. Ambient back
+    // pressure and plume impingement are neglected (placeholders, docs/rcs_design.md).
+    double repressurization = 0.0;  // [kg/s] liquid propellant turned into supply gas
+    if (params_.rcs.enabled) {
+        const RcsParams& r = params_.rcs;
+        const RcsLoad load = rcsLoad(x, cg);
+        forceBody += load.force;
+        torqueBody += load.torque;
+        d.rcsGasDot = -load.flow;
+        // The valve opening follows the drive (delay and minimum on time are in prepare()).
+        for (int i = 0; i < r.count; ++i) {
+            d.rcsValveDot[i] = ((rcsValves_.driven(i) ? 1.0 : 0.0) - x.rcsValve[i]) / r.valveTimeConstant;
+        }
+        // Placeholder for autogenous pressurization (items 11 and 12): only while engines run.
+        if (engineRunning() && havePropellant) {
+            for (int j = 0; j < kRcsSupplyCount; ++j) {
+                if (x.rcsGas[j] < r.gasMassAtReference[static_cast<std::size_t>(j)]) {
+                    d.rcsGasDot[j] += r.repressRate[static_cast<std::size_t>(j)];
+                    repressurization += r.repressRate[static_cast<std::size_t>(j)];
+                }
+            }
+        }
     }
 
     // Flap actuators come first: the aerodynamics needs the actual flap rates.
@@ -227,7 +375,7 @@ HopperDeriv HopperDynamics::derivatives(const HopperState& x, const ActuatorComm
         const Eigen::Vector3d aeroBody =
             Eigen::Vector3d(0.0, 0.0, -0.5 * air.density * params_.axialDragCoefficient * baseArea * std::abs(axialSpeed) * axialSpeed) -
             0.5 * air.density * params_.crossflowDragCoefficient * sideArea * crossflow.norm() * crossflow;
-        const Eigen::Vector3d cpFromCg(0.0, 0.0, params_.centerOfPressureHeight - massProperties_.cgHeight);
+        const Eigen::Vector3d cpFromCg(0.0, 0.0, params_.centerOfPressureHeight - cg);
         forceBody += aeroBody;
         torqueBody += cpFromCg.cross(aeroBody);
         if (aeroOut != nullptr) {
@@ -241,7 +389,7 @@ HopperDeriv HopperDynamics::derivatives(const HopperState& x, const ActuatorComm
         aero::AeroInput in;
         in.airVelocity = airVelocityBody;
         in.angularRate = x.angularRate;
-        in.cgHeight = massProperties_.cgHeight;
+        in.cgHeight = cg;
         in.density = air.density;
         in.speedOfSound = air.speedOfSound;
         for (int i = 0; i < aero::kFlapCount; ++i) {
@@ -279,6 +427,9 @@ HopperDeriv HopperDynamics::derivatives(const HopperState& x, const ActuatorComm
     d.attitudeDot = 0.5 * (x.attitude * omega).coeffs();
 
     d.propellantMassDot = -massFlow;
+    if (repressurization > 0.0) {
+        d.propellantMassDot -= repressurization;
+    }
 
     // Actuators: first-order response with rate limits, per engine.
     for (int i = 0; i < kEngineCount; ++i) {
@@ -337,6 +488,18 @@ void HopperDynamics::prepare(double t) {
         }
     }
 
+    // RCS valve drive: delays, minimum on time and failures (the discrete part of the valves).
+    if (params_.rcs.enabled) {
+        std::array<bool, kRcsThrusterCapacity> open = {};
+        for (int i = 0; i < kRcsThrusterCapacity; ++i) {
+            open[static_cast<std::size_t>(i)] = command_.rcsOpen[i];
+        }
+        rcsValves_.update(params_.rcs, t, command_.rcsCommanded, open, params_.rcs.fault);
+        const RcsLoad load = rcsLoad(x_, cgHeight_);
+        rcsForceBody_ = load.force;
+        rcsTorqueBody_ = load.torque;
+    }
+
     lastDeriv_ = derivatives(x_, command_, &aeroOutput_);
 }
 
@@ -344,6 +507,37 @@ Eigen::Vector3d HopperDynamics::specificForceBody() const {
     const Eigen::Vector3d g = gravity_.acceleration(x_.position);
     return x_.attitude.conjugate() * (lastDeriv_.velocityDot - g);
 }
+
+MassState HopperDynamics::massState() const {
+    if (twoTank_) {
+        return twoTank_->evaluate(x_.propellantMass, rcsGasVented());
+    }
+    MassState state;
+    state.mass = mass();
+    state.cgHeight = massProperties_.cgHeight;
+    const Eigen::Matrix3d I = inertia(x_.propellantMass);
+    state.transverseInertia = I(0, 0);
+    state.axialInertia = I(2, 2);
+    state.mainPropellant = x_.propellantMass;
+    return state;
+}
+
+Eigen::Vector3d HopperDynamics::specificForceBodyAt(const Eigen::Vector3d& bodyFromBase) const {
+    // Rigid body: the point adds wdot x r + w x (w x r) to the CG acceleration. The motion of
+    // the CG relative to the structure is neglected.
+    const Eigen::Vector3d r = bodyFromBase - Eigen::Vector3d(0.0, 0.0, cgHeight_);
+    const Eigen::Vector3d& w = x_.angularRate;
+    return specificForceBody() + lastDeriv_.angularRateDot.cross(r) + w.cross(w.cross(r));
+}
+
+double HopperDynamics::rcsSupplyPressure(int supply) const {
+    if (!params_.rcs.enabled || supply < 0 || supply >= kRcsSupplyCount) {
+        return 0.0;
+    }
+    return sim::vehicle::rcsSupplyPressure(params_.rcs, supply, x_.rcsGas[supply]);
+}
+
+double HopperDynamics::rcsGasVented() const { return rcsGasVentedOf(x_); }
 
 void HopperDynamics::integrate(double t, double dt) {
     SIM_ZONE("HopperDynamics::integrate");
@@ -368,8 +562,34 @@ void HopperDynamics::integrate(double t, double dt) {
     x_.propellantMass = std::max(0.0, x_.propellantMass);
     x_.throttle = x_.throttle.cwiseMax(0.0);
     x_.flapAngle = x_.flapAngle.cwiseMax(params_.flapMinAngle).cwiseMin(params_.flapMaxAngle);
+    if (params_.rcs.enabled) {
+        for (int i = 0; i < params_.rcs.count; ++i) {
+            x_.rcsValve[i] = std::clamp(x_.rcsValve[i], 0.0, 1.0);
+            if (!rcsValves_.driven(i) && x_.rcsValve[i] < 0.001) {
+                x_.rcsValve[i] = 0.0;  // the first-order tail ends
+            }
+        }
+        for (int j = 0; j < kRcsSupplyCount; ++j) {
+            const double full = params_.rcs.gasMassAtReference[static_cast<std::size_t>(j)];
+            if (engineRunning() && x_.rcsGas[j] > full && before.rcsGas[j] <= full) {
+                // Repressurization stops at the reference mass: the rest of the step's draw stays liquid.
+                x_.propellantMass += x_.rcsGas[j] - full;
+                x_.rcsGas[j] = full;
+            }
+            x_.rcsGas[j] = std::max(0.0, x_.rcsGas[j]);
+        }
+    }
+    if (twoTank_) {
+        // The CG moved along the axis as propellant left. The structure stays where it was
+        // integrated to, so the CG point moves along it (see MassModel.hpp).
+        const double cg = cgHeightOf(x_);
+        x_.position += x_.attitude * Eigen::Vector3d(0.0, 0.0, cg - cgHeight_);
+        cgHeight_ = cg;
+    }
 
-    applyGroundContact(t + dt);
+    if (!(params_.hullContact && constraint_ == Constraint::Free && applyHullContact(t + dt))) {
+        applyGroundContact(t + dt);
+    }
     maxAltitude_ = std::max(maxAltitude_, baseHeightOf(x_));
 
     if (touchdown_.occurred && !engineRunning() && (t + dt) - touchdown_.time > 2.0) {
@@ -393,6 +613,42 @@ void HopperDynamics::hold(Constraint constraint, const Eigen::Vector3d& cgShift)
     x_.position += cgShift;
     x_.velocity.setZero();
     x_.angularRate.setZero();
+}
+
+bool HopperDynamics::applyHullContact(double t) {
+    const double baseHeight = baseHeightOf(x_);
+    // Closer than this the base contact applies. Farther than the vehicle's size, nothing can touch.
+    if (baseHeight <= kHullImpactBaseClearance || x_.position.z() > params_.length + params_.radius) {
+        return false;
+    }
+    // World up in body axes: z of a body point = base height + up . point (point from the base).
+    const Eigen::Vector3d up = x_.attitude.conjugate() * Eigen::Vector3d::UnitZ();
+    const double lateral = std::hypot(up.x(), up.y());
+    double lowest = std::numeric_limits<double>::infinity();  // [m] world z
+    int ring = 0;
+    for (int k = 0; k < hullRingCount_; ++k) {
+        // The lowest point of a circle of this radius around the axis.
+        const double z = baseHeight + up.z() * hullHeight_[k] - hullRadius_[k] * lateral;
+        if (z < lowest) {
+            lowest = z;
+            ring = k;
+        }
+    }
+    if (lowest > 0.0) {
+        return false;
+    }
+    Eigen::Vector3d point(0.0, 0.0, hullHeight_[ring]);  // from the base, body [m]
+    if (lateral > 0.0) {
+        point.x() = -hullRadius_[ring] * up.x() / lateral;
+        point.y() = -hullRadius_[ring] * up.y() / lateral;
+    }
+    hullImpact_.occurred = true;
+    hullImpact_.time = t;
+    hullImpact_.heightOnHull = hullHeight_[ring];
+    hullImpact_.speed = pointVelocityWorld(point).norm();
+    // PLACEHOLDER for contact and damage (TODO(phase 7, item 40)): freeze with the point on the ground.
+    hold(Constraint::Crashed, Eigen::Vector3d(0.0, 0.0, -lowest));
+    return true;
 }
 
 void HopperDynamics::applyGroundContact(double t) {

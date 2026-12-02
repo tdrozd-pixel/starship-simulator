@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <memory>
 
 #include "fsw/Geodesy.hpp"
 #include "fsw/GncTelemetry.hpp"
@@ -9,6 +10,7 @@
 #include "fsw/HorizontalEstimator.hpp"
 #include "fsw/Pid.hpp"
 #include "fsw/VerticalEstimator.hpp"
+#include "fsw/ship/ShipConfig.hpp"
 
 namespace fsw {
 
@@ -124,6 +126,35 @@ struct CatchConfig {
     }
 };
 
+// Which flight the computer flies. Hop: the 250 m hop (everything above). Flight10k: the 10 km
+// flight (launch, belly-flop glide, flip, landing burn), which ends in the same catch Descent.
+// All Flight10k behavior sits behind this profile; the Hop code path is not changed by it.
+enum class FlightProfile : int {
+    Hop = 0,
+    Flight10k = 1,
+};
+
+// Mission data for the start-state test hooks of the 10 km flight (HopScenario). The computer
+// starts in `mode` with this attitude loaded as already aligned and this much propellant, and
+// builds its navigation filters from the next GNSS fixes, never from truth. Labeled TEST HOOK: a
+// real flight starts on the pad and calibrates for `HopConfig::shipCalibrationTime`.
+struct ShipStart {
+    bool active = false;
+    int mode = 0;                                 // HopMode value to start in
+    double attitude[4] = {1.0, 0.0, 0.0, 0.0};    // body to world (w, x, y, z), the aligned estimate
+    double gyroBias[3] = {};                      // [rad/s]
+    double propellant = 0.0;                      // [kg]
+};
+
+// TUNING HOOK of the 10 km flight (sim_cli --tune): overrides of module Config fields by name, applied
+// when the flight computer is built (names in src/ship/ShipModules.hpp). Not mission data; for tuning
+// runs only.
+struct ShipTuneEntry {
+    char key[16] = {};
+    double value = 0.0;  // in the unit written in the table (degrees for angles)
+};
+constexpr int kShipTuneCapacity = 32;
+
 struct HopConfig {
     double rateHz = 100.0;
     double ignitionTime = 1.0;        // [s] after sim start (earliest; also needs GNSS)
@@ -216,6 +247,14 @@ struct HopConfig {
     // Catch tower (see CatchConfig). Pad mode never reads catchConfig.
     LandingMode landingMode = LandingMode::Pad;
     CatchConfig catchConfig;
+
+    // 10 km flight (profile Flight10k only; the Hop never reads these).
+    FlightProfile profile = FlightProfile::Hop;
+    ship::ShipConfig ship;
+    double shipCalibrationTime = 60.0;  // [s] pad gyro calibration (the plan's 20 s leaves too much heading drift)
+    ShipStart shipStart;
+    ShipTuneEntry shipTune[kShipTuneCapacity];
+    int shipTuneCount = 0;
 };
 
 enum class HopMode : int {
@@ -233,6 +272,14 @@ enum class HopMode : int {
     CatchHold = 8,
     CatchFinal = 9,
     Caught = 10,
+    // 10 km flight (FlightProfile::Flight10k only). Numbers are NOT ordered by phase: never compare
+    // modes numerically. Order: Prelaunch, Ignition, Ascent, AscentPitchover, Coast, Glide, Flip,
+    // LandingBurn, Descent, CatchApproach, CatchHold, CatchFinal, Caught.
+    AscentPitchover = 11,
+    Coast = 12,
+    Glide = 13,
+    Flip = 14,
+    LandingBurn = 15,
 };
 
 const char* toString(HopMode mode);
@@ -242,9 +289,55 @@ const char* toString(HopMode mode);
 // body-to-world quaternion (w, x, y, z).
 void pinMidpointOffset(const double attitude[4], const double imuPosition[3], double pinHeight, double offsetEn[2]);
 
+struct ShipModules;  // the 10 km flight modules (src/ship/HopFlightComputerShip.cpp)
+
+// What the 10 km flight reports besides the hop telemetry (logs and the summary only: nothing
+// reads it back into control).
+struct ShipFlightStatus {
+    bool active = false;                // profile Flight10k
+    double leverFlapCommand[4] = {};    // [rad] last flap command
+    double rcsTorque[3] = {};           // [N m] requested of the RCS this cycle
+    bool rcsEnabled = false;
+    int rcsOpenCount = 0;               // valves commanded open this cycle
+    double rcsGasFlow = 0.0;            // [kg/s] expected
+    double mass = 0.0;                  // [kg] estimate
+    double cgHeight = 0.0;              // [m] estimate
+    double propellant = 0.0;            // [kg] estimate
+    double rcsGasVented = 0.0;          // [kg] estimate
+    int engineMask = 0;                 // commanded
+    double dynamicPressure = 0.0;       // [Pa] estimate
+    double alpha = 0.0;                 // [rad] estimate
+    double attitudeError[3] = {};       // [rad] body, of the active controller
+    double flipTriggerAltitude = -1.0;  // [m] base altitude at the flip trigger, negative: not yet
+    double flipStartTime = -1.0;        // [s]
+    double flipEndTime = -1.0;          // [s]
+    bool flipGo = false;
+    int flipGoFlags = 0;                // bit 0 RTK, 1 propellant, 2 position, 3 engines (set = ok)
+    double gateSink = 0.0;              // [m/s] at the landing gate (valid once gateTime >= 0)
+    double gateHSpeed = 0.0;            // [m/s]
+    double gateError = 0.0;             // [m]
+    double gateTilt = 0.0;              // [rad]
+    double gateTime = -1.0;             // [s]
+    bool gatePassed = false;
+    bool flapsSaturated = false;
+    double glideThetaCmd = 0.0;         // [rad]
+    double glideHeadingCmd = 0.0;       // [rad]
+    bool glideCaptured = false;
+    bool alphaLimited = false;
+    double navPosition[3] = {};         // IMU point [m]
+    double navVelocity[3] = {};         // [m/s]
+    double navAttitude[4] = {1.0, 0.0, 0.0, 0.0};
+    double navBaseAltitude = 0.0;       // [m]
+    double headingSigma = 0.0;          // [rad]
+    int abortKind = 0;                  // 0 none, 1 flip no-go, 2 landing gate failed
+};
+
 class HopFlightComputer {
 public:
     HopFlightComputer(Hal& hal, HopConfig config);
+    ~HopFlightComputer();
+    HopFlightComputer(const HopFlightComputer&) = delete;
+    HopFlightComputer& operator=(const HopFlightComputer&) = delete;
 
     // Called once per flight software cycle (config.rateHz).
     void tick();
@@ -257,6 +350,9 @@ public:
     double altitudeEstimate() const { return estimator_.altitude(); }
     double velocityEstimate() const { return estimator_.velocity(); }
     const HorizontalEstimator& horizontal() const { return horizontal_; }
+    FlightProfile profile() const { return config_.profile; }
+    // 10 km flight only (active false for the Hop).
+    const ShipFlightStatus& shipStatus() const { return shipStatus_; }
 
 private:
     void updateNavigation(double t, double dt);
@@ -268,6 +364,14 @@ private:
     double minimumTotalThrust() const;
     double massEstimate() const;
     void downlinkTelemetry(double t);
+    // 10 km flight (FlightProfile::Flight10k, src/ship/HopFlightComputerShip.cpp). Never called by the Hop.
+    void initializeShip();
+    double shipMass() const;
+    void tickShip(double t, double dt);
+    void shipNavigation(double t, double dt, const ImuSample& imu, const AltimeterSample& alt, const GnssSample& gnss);
+    void shipModeLogic(double t, double dt);
+    void shipCatchCommand(double dt);  // catch flight: horizontal law to an attitude target
+    void shipActuate(double t, double dt);
     double maxClimbRateToStopWithin(double distance) const;
     double maxDescentBraking() const;
     bool alignedOverTarget() const;
@@ -352,6 +456,11 @@ private:
     bool enginesOn_ = false;
     double throttle_ = 0.0;
     ActuatorCommand command_;
+    // 10 km flight. activeEngines_ is the number of engines the thrust helpers divide among (three
+    // for the Hop, the mask count for the 10 km flight).
+    double activeEngines_ = kSeaLevelEngineCount;
+    std::unique_ptr<ShipModules> ship_;  // null for the Hop
+    ShipFlightStatus shipStatus_;
 
     // Downlink state (read only by telemetry; control never looks at it).
     GncTelemetry downlink_;

@@ -144,6 +144,7 @@ public:
     fsw::GimbalFeedbackSample readGimbalFeedback() override { return {}; }
     fsw::EngineFeedbackSample readEngineFeedback() override { return {}; }
     fsw::FlapFeedbackSample readFlapFeedback() override { return {}; }
+    fsw::RcsFeedbackSample readRcsFeedback() override { return {}; }
     void commandActuators(const fsw::ActuatorCommand&) override {}
     void publishTelemetry(const fsw::Telemetry&) override {}
     void downlink(const uint8_t* packet, std::size_t length) override {

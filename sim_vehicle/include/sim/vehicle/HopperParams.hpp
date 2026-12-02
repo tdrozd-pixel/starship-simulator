@@ -4,6 +4,8 @@
 #include <numbers>
 
 #include "sim/env/Geodesy.hpp"
+#include "sim/vehicle/MassModel.hpp"
+#include "sim/vehicle/RcsParams.hpp"
 #include "sim/vehicle/aero/AeroParams.hpp"
 
 namespace sim::vehicle {
@@ -45,7 +47,8 @@ enum class AeroModelType { SimpleDrag, Component };
 // ambient pressure threshold.
 // Flaps move and act on the vehicle only with the Component aerodynamic model (placeholder
 // actuators: no torque limit, power draw, flap mass or flap inertia).
-// Not modeled yet: RCS, legs.
+// RCS: off by default (the hop has none; docs/rcs_design.md and RcsParams.hpp).
+// Not modeled yet: legs.
 struct HopperParams {
     const char* name = "Starship V3 Ship, hop configuration";
 
@@ -54,7 +57,8 @@ struct HopperParams {
     double radius = 4.5;   // [m] [WIKI] 9 m diameter
 
     // Mass properties.
-    // TODO(phase 1, item 8): live CG and inertia from tank geometry and fill levels.
+    // The TwoTank model below gives a live CG and inertia from two lumps.
+    // TODO(phase 1, item 8): tank geometry and fill levels.
     double dryMass = 150000.0;  // [kg] estimate: public figures range ~100 t (Musk, 2021)
                                 // to ~166 t (independent bottom-up V3 estimate)
     double propellantCapacity = 1600000.0;  // [kg] [V3]
@@ -63,6 +67,21 @@ struct HopperParams {
     double dryCgHeight = 22.0;              // [m] above base, estimate (engines low, nose and flaps high)
     double propellantCgHeight = 10.0;       // [m] above base, estimate (partial load in the aft tanks)
     double propellantColumnLength = 12.0;   // [m] estimate, for the propellant inertia
+
+    // Mass model. FixedColumn (the hop) uses the numbers above; TwoTank uses dryMass, dryCgHeight,
+    // radius, length, initialPropellant (the liquid load) and twoTank (live CG and inertia);
+    // propellantCgHeight, propellantColumnLength and cgHeight() below do not apply to it.
+    MassModelType massModel = MassModelType::FixedColumn;
+    TwoTankParams twoTank;
+
+    // Reaction control system, build order item 15. Disabled by default.
+    RcsParams rcs;
+
+    // Ground contact. false: only the base touches the ground. true: the hull is tested too, so a
+    // belly, side, nose or rim impact is detected (HopperDynamics::hullImpact()) and the vehicle
+    // is frozen as crashed. The hull is rings at the lower edge of every strip of aero.strip*
+    // (estimates) plus the tip; flaps and catch pins are not part of it.
+    bool hullContact = false;
 
     // Raptor 3 (sea level), per engine.
     double seaLevelThrust = 280.0 * kTonneForce;  // [N] [R3] at full throttle, sea level
@@ -123,7 +142,7 @@ struct HopperParams {
 
     // Sensor mounting (from base, body frame).
     double gnssAntennaPosition[3] = {0.0, 4.5, 46.0};  // [m] estimate: on the skin near the nose
-    // The IMU is modeled at the CG for now. TODO(phase 6, item 30): IMU mounting point.
+    // The IMU mounting point is part of ImuSpec (Sensors.hpp); by default it reads at the CG.
 
     // Catch pins (placeholder for the tower catch hardware). The real Ship has no catch pins
     // (the Booster catches on grid fin pins); two pins on the Ship are a HYPOTHETICAL ESTIMATE
